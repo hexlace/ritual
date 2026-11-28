@@ -117,11 +117,12 @@ project root, or as typed, never absolutely. To spell it so, the directory a
 `Wording` spells from is absolute, and every path a run records is absolute
 and spelled the way that directory is, since a report is spelled from it
 component by component, with no `..` or link resolved: from `/work/demo`, a
-run records `/work/demo/ritual/Cargo.toml`, not `/work/./demo/ritual/Cargo.toml`
-or the same file reached through a link. `Wording::project`,
-`Wording::fresh_directory` and `Changes::rename` assert that their paths are
-absolute. A path recorded any other way is undone against whatever the current
-directory is then, and a report that names it panics or names the wrong place.
+run records `/work/demo/ritual/Cargo.toml`, not
+`/work/old/../demo/ritual/Cargo.toml` or the same file reached through a link.
+`Wording::project`, `Wording::fresh_directory` and `Changes::rename` assert
+that their paths are absolute. A path recorded any other way is undone against
+whatever the current directory is then, and a report that names it panics or
+names the wrong place.
 A run worded as making a directory records `current_dir.join(directory)`
 before anything but its parents, as its undo asserts. When the undo put
 nothing back,
