@@ -216,7 +216,8 @@ impl TempDir {
         // Canonicalized once, here: on macOS the system temp root is reached
         // through a symlink (`/var` -> `/private/var`). A story that reaches
         // one directory both through an absolute path (`cargo add --path`,
-        // which Cargo canonicalizes) and through a relative one (a workspace
+        // which Cargo joins to the current directory and normalises as text,
+        // leaving links as they are) and through a relative one (a workspace
         // member, a `path = "../sibling"` dependency) would otherwise have
         // Cargo see two different strings for one directory and refuse with a
         // lockfile collision.
