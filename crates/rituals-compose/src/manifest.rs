@@ -19,6 +19,7 @@ mod path_change;
 mod path_dependencies;
 mod removal;
 mod repointing;
+mod root_climb;
 
 pub(crate) use dependency_places::ManifestRole;
 pub use manifests::{ManifestPaths, Manifests};

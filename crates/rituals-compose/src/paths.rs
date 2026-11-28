@@ -130,6 +130,99 @@ pub fn relative(from_directory: &Path, to: &Path) -> String {
     }
 }
 
+/// The absolute path to write in place of `written`, a path a manifest in
+/// `manifest_directory` names, when `written` climbs all the way to the
+/// filesystem root; `None` to keep `written` as it is.
+///
+/// Cargo writes the shortest relative path from a manifest's directory to a
+/// dependency, and when the two share nothing below the root that path
+/// climbs to `/` and descends again: `../../../home/me/lint`. It resolves,
+/// but nobody can review it, and it carries the machine's layout in the
+/// count of its `..`s. The absolute path says the same thing plainly.
+///
+/// Decided by component, as text: `written` climbs to the root when its
+/// `.` and `..` components, normalised, leave more `..`s at its start than
+/// there are components in `manifest_directory`, or as many. The path
+/// returned is `written` joined to `manifest_directory` and normalised, the
+/// directory Cargo resolves it to, since Cargo normalises a dependency's
+/// path as text before opening it. A `written` that stays below the root
+/// however it is spelled is kept, and so is one that is already absolute,
+/// which starts at the root and so has no `..` to start with.
+///
+/// # Panics
+///
+/// Panics if `manifest_directory` is not absolute, since a relative one
+/// gives the climb no root to reach.
+///
+/// # Examples
+///
+/// A dependency that shares only the root with the manifest is written
+/// absolute, and one beside it keeps Cargo's spelling:
+///
+/// ```
+/// use std::path::{Path, PathBuf};
+///
+/// use rituals_compose::paths::absolute_in_place_of_a_climb_to_the_root;
+///
+/// let manifest_directory = Path::new("/tmp/demo/ritual");
+/// assert_eq!(
+///     absolute_in_place_of_a_climb_to_the_root(
+///         manifest_directory,
+///         Path::new("../../../home/me/lint")
+///     ),
+///     Some(PathBuf::from("/home/me/lint"))
+/// );
+/// assert_eq!(
+///     absolute_in_place_of_a_climb_to_the_root(manifest_directory, Path::new("../lint")),
+///     None
+/// );
+/// ```
+#[must_use]
+pub fn absolute_in_place_of_a_climb_to_the_root(
+    manifest_directory: &Path,
+    written: &Path,
+) -> Option<PathBuf> {
+    assert!(
+        manifest_directory.is_absolute(),
+        "manifest_directory must be absolute, got {}",
+        manifest_directory.display()
+    );
+    let manifest_directory = normalize(manifest_directory);
+    let depth = manifest_directory
+        .components()
+        .filter(|component| matches!(component, Component::Normal(_)))
+        .count();
+    let ascents = normalize(written)
+        .components()
+        .take_while(|component| matches!(component, Component::ParentDir))
+        .count();
+    // A path that climbs nothing stays at or below the manifest's directory,
+    // even when that directory is the root itself.
+    if ascents == 0 {
+        return None;
+    }
+    // One with fewer `..`s than there are directories between the root and
+    // the manifest's own stops short of the root.
+    if ascents < depth {
+        return None;
+    }
+
+    let absolute = normalize(&manifest_directory.join(written));
+    assert!(
+        absolute.is_absolute(),
+        "{} joined to an absolute directory is absolute",
+        written.display()
+    );
+    assert!(
+        !absolute
+            .components()
+            .any(|component| matches!(component, Component::ParentDir | Component::CurDir)),
+        "a normalised absolute path has no `.` or `..` left in it, got {}",
+        absolute.display()
+    );
+    Some(absolute)
+}
+
 /// Whether `path` is `directory` or lies under it, for a path Cargo
 /// normalises as text before opening: a dependency's, a `[patch]`'s, a
 /// `paths` override's, a member's or a target's.
@@ -256,7 +349,9 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
 
-    use super::{lies_under, normalize, opens_through, relative};
+    use super::{
+        absolute_in_place_of_a_climb_to_the_root, lies_under, normalize, opens_through, relative,
+    };
     use crate::test_support::{ScratchDir, TestOutcome, report_skip};
 
     /// A scratch directory holding `tasks/lint/src` and `tasks/fmt`, and the
@@ -478,6 +573,155 @@ mod tests {
                 "{from} + {back}"
             );
         }
+    }
+
+    /// `written`, from the manifest directory `from`, as the decision gives
+    /// it back: `None` to keep it, or the absolute path to write instead.
+    fn decided(from: &str, written: &str) -> Option<PathBuf> {
+        absolute_in_place_of_a_climb_to_the_root(Path::new(from), Path::new(written))
+    }
+
+    #[test]
+    fn a_path_to_a_sibling_or_below_is_kept() {
+        for (from, written) in [
+            ("/tmp/demo/ritual", "../lint"),
+            ("/tmp/demo/ritual", "../../other/lint"),
+            ("/tmp/demo/ritual", "lint"),
+            ("/tmp/demo/ritual", "vendor/lint"),
+            ("/tmp/demo/ritual", "."),
+            ("/w", "lint"),
+        ] {
+            assert_eq!(decided(from, written), None, "{from} + {written}");
+        }
+    }
+
+    /// The paths Cargo writes when the manifest and the dependency share
+    /// only `/`, in both directions between the system temporary directory
+    /// and a home directory.
+    #[test]
+    fn a_path_that_shares_only_the_root_is_written_absolute() {
+        for (from, written, expected) in [
+            (
+                "/tmp/premise/cli",
+                "../../../home/me/premise/far",
+                "/home/me/premise/far",
+            ),
+            (
+                "/home/me/premise/cli",
+                "../../../../tmp/premise/sib",
+                "/tmp/premise/sib",
+            ),
+            ("/a/b", "../../c/d", "/c/d"),
+        ] {
+            assert_eq!(
+                decided(from, written),
+                Some(PathBuf::from(expected)),
+                "{from} + {written}"
+            );
+        }
+    }
+
+    /// `.` and `..` are counted after they are normalised, so a spelling
+    /// that wanders and comes back below the root is kept, and one that
+    /// reaches the root on the way is written absolute however it goes on.
+    #[test]
+    fn dot_and_dot_dot_are_normalised_before_the_climb_is_counted() {
+        assert_eq!(decided("/w/cli", "./../lint"), None);
+        assert_eq!(decided("/w/cli", "../x/../lint/."), None);
+        assert_eq!(decided("/w/cli", "a/../../lint"), None);
+        assert_eq!(
+            decided("/w/cli", "a/../../../c/./d"),
+            Some(PathBuf::from("/c/d"))
+        );
+        assert_eq!(
+            decided("/w/cli", "../x/../../w/lint"),
+            Some(PathBuf::from("/w/lint"))
+        );
+        assert_eq!(decided("/w/./cli/", "../../c"), Some(PathBuf::from("/c")));
+        // More `..`s than there are directories to climb stop at the root,
+        // as Cargo's normalising does.
+        assert_eq!(
+            decided("/w/cli", "../../../../c"),
+            Some(PathBuf::from("/c"))
+        );
+    }
+
+    #[test]
+    fn a_path_that_is_already_absolute_is_kept() {
+        assert_eq!(decided("/tmp/demo/ritual", "/home/me/lint"), None);
+        assert_eq!(decided("/tmp/demo/ritual", "/tmp/demo/lint"), None);
+        assert_eq!(decided("/", "/"), None);
+    }
+
+    /// The root as either end: a path that climbs to the root itself is the
+    /// root, and from a manifest at the root a path that descends climbs
+    /// nothing, while one that starts with `..` is already at the root.
+    #[test]
+    fn the_root_itself_is_written_as_the_root() {
+        assert_eq!(decided("/w/cli", "../.."), Some(PathBuf::from("/")));
+        assert_eq!(decided("/w/cli", "../../."), Some(PathBuf::from("/")));
+        assert_eq!(decided("/", "c/d"), None);
+        assert_eq!(decided("/", "."), None);
+        assert_eq!(decided("/", "../c"), Some(PathBuf::from("/c")));
+    }
+
+    /// The decision against a second way of reaching the same answer: every
+    /// path of up to six components drawn from `..`, `.` and a name, from
+    /// manifest directories at several depths, followed one step at a time.
+    /// A path climbs to the root when a `..` taken no lower than the
+    /// manifest's directory leaves the walk there, and then the path to
+    /// write is where the walk ends.
+    #[test]
+    fn every_short_path_is_decided_as_a_step_by_step_walk_decides_it() {
+        const STEPS: [&str; 3] = ["..", ".", "a"];
+        const LENGTH_MAX: u32 = 6;
+        for from in ["/", "/w", "/w/cli", "/a/b/c"] {
+            for length in 1..=LENGTH_MAX {
+                for mut choice in 0..STEPS.len().pow(length) {
+                    let mut written = Vec::new();
+                    for _ in 0..length {
+                        written.push(STEPS[choice % STEPS.len()]);
+                        choice /= STEPS.len();
+                    }
+                    let written = written.join("/");
+                    assert_eq!(
+                        decided(from, &written),
+                        walked(from, &written),
+                        "{from} + {written}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The oracle for the test above: `written` followed from `from` one
+    /// component at a time, with no normalising of either. A `..` from
+    /// below the manifest's directory only comes back up to it, so it is no
+    /// climb: `a/..` from `/` is the manifest's own directory.
+    fn walked(from: &str, written: &str) -> Option<PathBuf> {
+        let mut place: Vec<&str> = from.split('/').filter(|name| !name.is_empty()).collect();
+        let start_depth = place.len();
+        let mut reached_the_root = false;
+        for step in written.split('/') {
+            match step {
+                ".." => {
+                    let climbs = place.len() <= start_depth;
+                    place.pop();
+                    if climbs {
+                        reached_the_root |= place.is_empty();
+                    }
+                }
+                "." => {}
+                name => place.push(name),
+            }
+        }
+        reached_the_root.then(|| PathBuf::from(format!("/{}", place.join("/"))))
+    }
+
+    #[test]
+    #[should_panic(expected = "manifest_directory must be absolute")]
+    fn a_relative_manifest_directory_has_no_root_to_climb_to() {
+        let _ = decided("ritual", "../lint");
     }
 
     #[test]
