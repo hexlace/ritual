@@ -201,8 +201,8 @@ pub fn absolute_in_place_of_a_climb_to_the_root(
     if ascents == 0 {
         return None;
     }
-    // One that climbs fewer directories than the manifest's is below the
-    // root stops short of it.
+    // One with fewer `..`s than there are directories between the root and
+    // the manifest's own stops short of the root.
     if ascents < depth {
         return None;
     }
