@@ -137,6 +137,11 @@ one renderer decides its formatting, and where rustfmt would break a line is
 not a contract. `regenerate` writes the file only when its content changes,
 so running it twice leaves the file untouched rather than merely identical.
 
+**The file forbids `unsafe` code.** It never holds any, and a project that
+holds every crate root to `#![forbid(unsafe_code)]`, which Cargo cannot do
+through inherited lints, cannot add the line to a file that is never edited
+by hand, so the renderer writes it, after the module doc.
+
 A hand edit that puts a duplicate or unusable name into the generated file
 does not stop the command line from starting. That mount is dropped with a
 line telling the person to run `regenerate`. The command line stays up so

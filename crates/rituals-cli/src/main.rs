@@ -10,6 +10,8 @@
 
 //! The composed `rituals-cli` command line.
 
+#![forbid(unsafe_code)]
+
 // rustfmt is skipped here on purpose: this file has to be reproducible byte for
 // byte, and that is only true while one thing decides its formatting. Predicting
 // where rustfmt breaks a line is a moving target, not a contract.

@@ -160,6 +160,9 @@ nothing else.
 runs `cargo ritual` with nothing installed but Cargo. It is never edited by
 hand.
 
+The file forbids `unsafe` code, since it holds none, so a project that checks
+every crate root for `#![forbid(unsafe_code)]` finds it there too.
+
 ### Bundles
 
 A bundle groups named child tasks under one command, built with
