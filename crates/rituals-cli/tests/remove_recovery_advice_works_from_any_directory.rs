@@ -7,8 +7,14 @@
 //! files back exactly as committed. A plain `tasks/greet` would be read from
 //! `ritual/` and give back nothing.
 //!
-//! The failure is a read-only `src/` inside the task: `remove` deletes what
-//! it can around it, then cannot empty it. A process that ignores the
+//! The failure is a read-only `locked/` inside the task whose only entry is a
+//! writable `inner/` holding one file. A deletion walks a directory in the
+//! order the filesystem lists it and stops at its first error, and that
+//! order differs between filesystems: a read-only directory holding a file
+//! would stop the walk before anything was deleted wherever it is listed
+//! first. Here, whatever the order, the walk deletes the file in `inner/`
+//! before it fails to remove `inner/` from `locked/`, so there is always
+//! something for the advice to give back. A process that ignores the
 //! read-only bit (root, on Unix) cannot be made to fail this way, so the
 //! story says so and skips, as the repository's other permission-based
 //! checks do.
@@ -27,13 +33,19 @@ fn the_advice_after_a_failed_deletion_gives_the_files_back_from_a_subdirectory()
     in_checkout(|checkout| {
         let working_dir = TempDir::new("remove-advice-from-a-subdirectory")?;
         let project = project_with_a_committed_task(checkout, &working_dir, "greet")?;
+        let task = project.root().join("tasks/greet");
+        let locked = task.join("locked");
+        std::fs::create_dir_all(locked.join("inner"))?;
+        std::fs::write(
+            locked.join("inner/file"),
+            "deleted before the deletion fails\n",
+        )?;
+        git::commit_everything(project.root())?;
         let bin_name = project.bin_name()?;
         let binary = project.build()?;
-        let task = project.root().join("tasks/greet");
         let committed = snapshot_tree(&task)?;
 
-        let source = task.join("src");
-        if !made_read_only(&source)? {
+        if !made_read_only(&locked)? {
             support::checkout::report_skip(
                 "a failed deletion could not be demonstrated because this process does not \
                  honour the read-only permission bit",
@@ -43,10 +55,14 @@ fn the_advice_after_a_failed_deletion_gives_the_files_back_from_a_subdirectory()
         let subdirectory = project.composed_cli_dir();
         let failed = run_binary(&binary, subdirectory, &["remove", "greet"]);
         // Writable again before any assertion can return early.
-        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))?;
         let failed = failed?;
 
-        let message = assert_a_refusal(&failed, &bin_name, "`remove greet` with a read-only src/");
+        let message = assert_a_refusal(
+            &failed,
+            &bin_name,
+            "`remove greet` with a read-only locked/",
+        );
         assert!(
             message.contains("failed partway"),
             "expected the deletion to fail partway; stderr was:\n{message}"
