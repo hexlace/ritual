@@ -194,6 +194,47 @@ pub(crate) fn members_of(project: &Project) -> Outcome<Vec<String>> {
         .ok_or_else(|| "the project's workspace manifest lists no members".into())
 }
 
+/// Whether Cargo counts the crate in `directory`, a path from the project's
+/// root, as a member of the project's workspace: read from `cargo metadata`,
+/// which also counts a glob's matches and the path dependencies of members,
+/// where the `members` list as written does not.
+pub(crate) fn cargo_counts_a_member(project: &Project, directory: &str) -> Outcome<bool> {
+    let listed = project.cargo(&["metadata", "--format-version", "1"])?;
+    listed.expect_success("`cargo metadata` on the project");
+    let document: serde_json::Value =
+        serde_json::from_str(&listed.stdout).context("cargo metadata printed invalid JSON")?;
+    let manifest = project.root().join(directory).join("Cargo.toml");
+    let members = document["workspace_members"]
+        .as_array()
+        .ok_or("cargo metadata lists no workspace_members")?;
+    let packages = document["packages"]
+        .as_array()
+        .ok_or("cargo metadata lists no packages")?;
+    Ok(packages.iter().any(|package| {
+        package["manifest_path"].as_str() == manifest.to_str() && members.contains(&package["id"])
+    }))
+}
+
+/// Asserts Cargo refuses to read the crate in `directory` on its own, the
+/// refusal for a crate under the workspace's root that the workspace does
+/// not count a member: what building it there meets.
+#[track_caller]
+pub(crate) fn assert_cargo_refuses_it_alone(directory: &Path) -> TestOutcome {
+    let read = super::process::cargo_query(
+        directory,
+        &["metadata", "--no-deps", "--format-version", "1"],
+    )?;
+    read.expect_failure(&format!("`cargo metadata` in {}", directory.display()));
+    assert!(
+        read.stderr
+            .contains("current package believes it's in a workspace when it's not"),
+        "expected Cargo to refuse {} as a crate outside its workspace; stderr was:\n{}",
+        directory.display(),
+        read.stderr
+    );
+    Ok(())
+}
+
 /// Whether `path` exists as anything at all.
 pub(crate) fn exists(path: &Path) -> bool {
     path.symlink_metadata().is_ok()

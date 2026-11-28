@@ -348,14 +348,26 @@ cargo ritual remove lint
 ```
 
 `remove` takes the key out of `tasks`, regenerates the command line, and only
-then removes the dependency line, the order the build needs. If the task is a
-crate in your workspace, as `create` creates, it also removes its `members`
-entry and deletes its directory. A path dependency outside the workspace
-loses only its dependency line: its directory stays where it is. Nothing is
-committed for you. Look at the change, and commit it when it is what you
-meant.
+then removes the dependency line, the order the build needs. What happens to
+the crate's directory is decided by the crate's `publish` alone, wherever it
+lives in your workspace, `.rituals/` included:
 
-It refuses, and leaves the project as it found it, `Cargo.lock` included, when:
+- a private crate (`publish = false`, as `create` writes unless given
+  `--public`) is one of the project's rituals: `remove` also removes its
+  `members` entry and deletes its directory;
+- a shared crate (any other `publish`, or none) is the product's own: `remove`
+  takes out only the import, keeps the directory and any `members` entry, and
+  says so. If the import was all that made it a workspace member, the line
+  says that too, since Cargo then refuses to build the crate on its own until
+  `[workspace] members` or `exclude` names it.
+
+A path dependency outside the workspace loses only its dependency line: its
+directory stays where it is. Nothing is committed for you. Look at the change,
+and commit it when it is what you meant.
+
+It refuses, and leaves the project as it found it, `Cargo.lock` included, when
+the first two below apply to any task, and the rest to one whose directory it
+would delete:
 
 - the name is neither a key nor a crate one of them imports, or the crate is
   imported by more than one key (remove one by its key);

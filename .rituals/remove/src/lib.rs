@@ -7,7 +7,7 @@ mod test_support;
 
 use std::path::{Path, PathBuf};
 
-use removal::{Member, Removal};
+use removal::{Directory, Kept, Member, Removal};
 use rituals::{CommandLine, Failure, Outcome, Task, clap};
 use rituals_compose::git::{self, CannotGiveBack, Flag, Unanswered, Unwatched};
 use rituals_compose::manifest::{ManifestPaths, Manifests};
@@ -84,8 +84,10 @@ fn run(command_line: &CommandLine, arguments: &RemoveArguments) -> Outcome {
 /// open with, and,
 /// only for a task whose directory would be deleted, whether anything would
 /// still read that directory once it is gone and whether git can give its
-/// files back. `current_dir` is where the person ran `remove`, one of the
-/// places Cargo reads its configuration from.
+/// files back. A directory is deleted only for a private workspace member;
+/// a shared one, whose `publish` is not `false`, is the product's, and is
+/// kept. `current_dir` is where the person ran `remove`, one of the places
+/// Cargo reads its configuration from.
 fn prepare(
     command_line: &CommandLine,
     arguments: &RemoveArguments,
@@ -126,8 +128,20 @@ fn prepare(
         .is_some_and(|key| manifests.cli().inherits_workspace_dependency(key))
         && import.other_dependents().is_empty();
 
-    let member = match (import.directory(), import.is_workspace_member()) {
-        (Some(directory), true) => Some(plan_member(
+    // One rule for a member, wherever in the workspace it lives: a shared
+    // crate is the product's and stays, a private one is this project's
+    // ritual and goes. Keeping deletes nothing, so none of the deletion's
+    // checks apply to it.
+    let directory = match (
+        import.directory(),
+        import.is_workspace_member(),
+        import.is_shared(),
+    ) {
+        (Some(directory), true, true) => Directory::Kept(Kept {
+            directory: directory.to_path_buf(),
+            relative: shown(directory, &workspace_root),
+        }),
+        (Some(directory), true, false) => Directory::Deleted(plan_member(
             command_line,
             &Deletion {
                 document,
@@ -142,7 +156,7 @@ fn prepare(
             },
             &format!("{remove_command} {}", arguments.name),
         )?),
-        (Some(_) | None, _) => None,
+        (Some(_), false, _) | (None, _, _) => Directory::NotAMember,
     };
 
     Ok(Removal {
@@ -151,7 +165,7 @@ fn prepare(
         drops_inherited_entry,
         manifests,
         workspace_root,
-        member,
+        directory,
     })
 }
 
@@ -575,13 +589,16 @@ fn give_back_refusal(
 mod tests {
     use std::path::PathBuf;
 
+    use rituals::{CommandLine, Identity};
     use rituals_compose::git::fixture::{commit_everything, git};
     use rituals_compose::git::{self, CannotGiveBack, Unanswered};
+    use rituals_compose::metadata;
 
     use super::{
-        bundle_refusal, entries_refusal, give_back_refusal, globs_refusal, is_strictly_inside,
-        last_default_member_refusal, members_inside_refusal, neither_refusal,
-        other_dependents_refusal, outside_the_workspace_refusal, pick, several_keys_refusal, shown,
+        Directory, Removal, RemoveArguments, bundle_refusal, entries_refusal, give_back_refusal,
+        globs_refusal, is_strictly_inside, last_default_member_refusal, members_inside_refusal,
+        neither_refusal, other_dependents_refusal, outside_the_workspace_refusal, pick, prepare,
+        several_keys_refusal, shown,
     };
     use crate::test_support::{ScratchDir, TestOutcome};
 
@@ -956,5 +973,130 @@ mod tests {
             "refusing to remove `greet`: git could not say whether tasks/greet can be given \
              back: fatal: detected dubious ownership"
         );
+    }
+
+    /// What `prepare` decides for `remove greet` in a scratch project: a
+    /// composed CLI `demo-ritual` at `ritual/` that imports `greet` from
+    /// `lints/greet`, inheriting it from `[workspace.dependencies]`, with
+    /// `publish_line` in `greet`'s `[package]` and `workspace_publish` in
+    /// `[workspace.package]`. The project is read by a real `cargo metadata`,
+    /// so `publish` is whatever Cargo makes of it, and committed to git, so a
+    /// private `greet` meets every check before its directory is deleted.
+    fn decided(
+        tag: &str,
+        publish_line: &str,
+        workspace_publish: &str,
+    ) -> Result<(ScratchDir, Removal), Box<dyn std::error::Error>> {
+        let scratch = ScratchDir::new(tag)?;
+        let root = std::fs::canonicalize(scratch.path())?;
+        let files = [
+            (
+                "Cargo.toml",
+                format!(
+                    "[workspace]\nmembers = [\"ritual\"]\nresolver = \"3\"\n\n\
+                     [workspace.package]\n{workspace_publish}\n\n\
+                     [workspace.dependencies]\ngreet = {{ path = \"lints/greet\" }}\n"
+                ),
+            ),
+            (
+                "ritual/Cargo.toml",
+                "[package]\nname = \"demo-ritual\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+                 [dependencies]\ngreet.workspace = true\n\n\
+                 [package.metadata.ritual]\ntasks = [\"greet\"]\n"
+                    .to_string(),
+            ),
+            ("ritual/src/main.rs", "fn main() {}\n".to_string()),
+            (
+                "lints/greet/Cargo.toml",
+                format!(
+                    "[package]\nname = \"greet\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+                     {publish_line}\n\n[package.metadata.ritual]\ntask = true\n"
+                ),
+            ),
+            ("lints/greet/src/lib.rs", String::new()),
+        ];
+        for (path, contents) in files {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().ok_or("a fixture file has a directory")?)?;
+            std::fs::write(&path, contents)?;
+        }
+        git(&root, &["init"])?;
+        commit_everything(&root)?;
+
+        let document = metadata::fetch(&root)?;
+        let removal = prepare(
+            &CommandLine::from_dispatch(
+                Identity::from_macro_expansion("demo-ritual", "ritual", "0.1.0"),
+                ["regenerate"],
+                ["remove"],
+            ),
+            &RemoveArguments {
+                name: "greet".to_string(),
+            },
+            &document,
+            &root,
+        )?;
+        assert_eq!(removal.key, "greet");
+        assert_eq!(removal.dependency_key.as_deref(), Some("greet"));
+        assert!(
+            removal.drops_inherited_entry,
+            "nothing else inherits greet, kept or deleted"
+        );
+        Ok((scratch, removal))
+    }
+
+    /// The directory `prepare` decided to delete or keep, from the workspace
+    /// root, and which.
+    fn fate(removal: &Removal) -> Option<(&'static str, &str)> {
+        match &removal.directory {
+            Directory::Deleted(member) => Some(("deleted", &member.relative)),
+            Directory::Kept(kept) => Some(("kept", &kept.relative)),
+            Directory::NotAMember => None,
+        }
+    }
+
+    #[test]
+    fn a_private_member_is_planned_for_deletion() -> TestOutcome {
+        let (_scratch, removal) = decided("private", "publish = false", "")?;
+        assert_eq!(fate(&removal), Some(("deleted", "lints/greet")));
+        Ok(())
+    }
+
+    #[test]
+    fn a_member_with_no_publish_key_is_shared_and_kept() -> TestOutcome {
+        let (_scratch, removal) = decided("publish-absent", "", "")?;
+        assert_eq!(fate(&removal), Some(("kept", "lints/greet")));
+        Ok(())
+    }
+
+    #[test]
+    fn a_member_published_to_a_named_registry_is_shared_and_kept() -> TestOutcome {
+        let (_scratch, removal) = decided("publish-registry", "publish = [\"a-registry\"]", "")?;
+        assert_eq!(fate(&removal), Some(("kept", "lints/greet")));
+        Ok(())
+    }
+
+    /// `publish.workspace = true` is whatever the workspace says, as Cargo
+    /// reads it; the manifest's own text says nothing either way.
+    #[test]
+    fn a_member_inheriting_a_true_publish_is_shared_and_kept() -> TestOutcome {
+        let (_scratch, removal) = decided(
+            "publish-inherits-true",
+            "publish.workspace = true",
+            "publish = true",
+        )?;
+        assert_eq!(fate(&removal), Some(("kept", "lints/greet")));
+        Ok(())
+    }
+
+    #[test]
+    fn a_member_inheriting_a_false_publish_is_private_and_deleted() -> TestOutcome {
+        let (_scratch, removal) = decided(
+            "publish-inherits-false",
+            "publish.workspace = true",
+            "publish = false",
+        )?;
+        assert_eq!(fate(&removal), Some(("deleted", "lints/greet")));
+        Ok(())
     }
 }

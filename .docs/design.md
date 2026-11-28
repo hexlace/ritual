@@ -676,17 +676,18 @@ running `import` again.
 Removing a task by hand follows an order Cargo requires. First drop its entry
 from `[package.metadata.ritual] tasks`. Then run `regenerate`, so the
 generated file stops naming the crate. Only then remove the dependency line
-(and, for a crate in the workspace, its member entry and its directory). The
-generated file names every mounted crate, and the command line has to compile
-for `regenerate` to run, so the crate has to stay a dependency until the file
-stops naming it. Removing the dependency first leaves a generated file that no
-longer compiles, and so no `regenerate` to fix it.
+(and, for a private crate in the workspace, its member entry and its
+directory). The generated file names every mounted crate, and the command
+line has to compile for `regenerate` to run, so the crate has to stay a
+dependency until the file stops naming it. Removing the dependency first
+leaves a generated file that no longer compiles, and so no `regenerate` to
+fix it.
 
 `remove <key | crate>` does those steps in that order. The argument is a key
 in `tasks`, or a crate that exactly one key imports; a key wins over a crate
 of the same name. It drops the key, regenerates, removes the dependency line,
 and removes the `[workspace.dependencies]` entry the dependency inherited
-when no other package uses it. For a crate that is a member
+when no other package uses it. For a private crate that is a member
 of the workspace it also removes the `members` entry, and the same directory
 from `default-members`. An entry names the directory when Cargo would read
 it as that directory, so `.rituals/./lint` and the absolute path are taken out
@@ -696,6 +697,32 @@ refuses. Which crate is a workspace member comes from `cargo metadata`, and
 its directory from the dependency's `path`, never from a fixed directory
 name. A path dependency outside the workspace loses only its
 dependency line, and its directory stays.
+
+**A shared member is kept.** Whether a member's directory is deleted is its
+`publish` alone, wherever it lives, `.rituals/` included, for the reason
+*Audience is `publish`, not a folder* gives: `publish = false` is one of the
+project's rituals, and anything else, no key included, is a crate the
+project's product ships, which only a person can decide to delete. It is read
+from `cargo metadata`'s `publish` for the imported package, so
+`publish.workspace = true` is whatever Cargo makes of it. A shared member
+loses what importing it wrote, its dependency line, the
+`[workspace.dependencies]` entry when nothing else uses it, and its `tasks`
+key, the same path as a crate outside the workspace; its directory and any
+`members` entry stay, and none of the deletion's refusals below ask about it,
+since nothing is deleted. The report names the directory kept and why.
+
+Cargo makes a path dependency inside the workspace root a member on its own,
+so a shared crate imported with `--path` and named nowhere else stops being a
+member once its dependency goes, and Cargo then refuses to build it on its
+own (`current package believes it's in a workspace when it's not`). `remove`
+does not write a `members` entry for it, which would add something the import
+never wrote and keep a crate in the workspace that the project may no longer
+want there; the kept line says it is no longer a member and that `[workspace]
+members` or `exclude` makes it build again. Whether it still is one is asked
+of the final `cargo metadata`, which counts every way a crate becomes a
+member. A kept crate that `default-members` names but only the import made a
+member would leave a workspace Cargo refuses to load, and that final read
+refuses it and puts everything back.
 
 Everything up to the dependency line happens inside one rollback, so a run
 that fails leaves the project as it found it, `Cargo.lock` included. A final
@@ -717,10 +744,10 @@ it works from any directory of the project.
   command line;
 - a list whose other entries would not resolve without this one, with
   `regenerate`'s own message;
-- for a member whose directory would be deleted, anything Cargo would still
-  read once it is gone: a dependency on it declared by any package, of any
-  kind, on any target, optional or not, in the workspace or outside it, and
-  a target built from a file in it; a glob in `members` or
+- for a private member, whose directory would be deleted, anything Cargo
+  would still read once it is gone: a dependency on it declared by any
+  package, of any kind, on any target, optional or not, in the workspace or
+  outside it, and a target built from a file in it; a glob in `members` or
   `default-members` whose last match it is; and a `[patch]`, `[replace]` or
   `[workspace.dependencies]` entry, or a `paths` or `[patch]` setting in
   Cargo's configuration, pointing into it, and an `include` of a file in

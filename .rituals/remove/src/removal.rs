@@ -1,6 +1,6 @@
 //! Preparing and writing everything `remove` does, putting the project back
-//! if it is refused or a write fails, and deleting the task's directory once
-//! nothing can.
+//! if it is refused or a write fails, and, once nothing can, deleting a
+//! private task's directory or saying why a shared one's is kept.
 //
 // `redundant_pub_crate` (clippy nursery) wants `pub` here because this
 // module is private, but `pub(crate)` is the visibility that is actually
@@ -18,8 +18,25 @@ use std::path::{Path, PathBuf};
 use rituals::{CommandLine, Failure, Name, Outcome, report};
 use rituals_compose::generated_file::{self, Regenerated};
 use rituals_compose::manifest::Manifests;
-use rituals_compose::metadata;
+use rituals_compose::metadata::{self, Metadata};
 use rituals_compose::rollback::{self, Changes, Wording};
+
+/// What `remove` does with the directory of the crate a key imports, decided
+/// by whether the crate is a workspace member and by its `publish` alone,
+/// wherever in the workspace it lives.
+pub(crate) enum Directory {
+    /// The key imports no workspace member: a crate from a registry or git,
+    /// one at a path outside the workspace, or nothing at all. Nothing of it
+    /// is in this project to delete, and the report says nothing of it.
+    NotAMember,
+    /// A private member, whose `publish` is `false`: one of this project's
+    /// rituals, deleted once every write has succeeded.
+    Deleted(Member),
+    /// A shared member, whose `publish` is anything else: the product's own
+    /// crate, which `remove` stops importing and leaves where it is, its
+    /// `members` entry included, and says so.
+    Kept(Kept),
+}
 
 /// A workspace member whose directory `remove` deletes.
 pub(crate) struct Member {
@@ -31,6 +48,31 @@ pub(crate) struct Member {
     /// back spells with the `:/` pathspec magic so it works from anywhere in
     /// the project.
     pub(crate) from_top_level: PathBuf,
+}
+
+/// A shared workspace member whose directory `remove` keeps.
+pub(crate) struct Kept {
+    /// The directory, as `cargo metadata` gives it.
+    pub(crate) directory: PathBuf,
+    /// The directory from the workspace root, as the report names it.
+    pub(crate) relative: String,
+}
+
+/// Whether Cargo still counts a kept directory a workspace member once its
+/// import is gone.
+///
+/// Cargo makes a path dependency inside the workspace root a member on its
+/// own, so a crate that was a member only because the composed CLI depended
+/// on it stops being one when that dependency goes. `remove` writes no
+/// `members` entry the import never wrote, so its report says so instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Membership {
+    /// Something else still makes it a member: a `members` entry, a glob, or
+    /// another member's path dependency.
+    StillAMember,
+    /// Nothing does, and Cargo refuses to build it on its own until
+    /// `[workspace] members` or `exclude` names it.
+    NoLongerAMember,
 }
 
 /// Everything `remove` is about to write, captured before the first write.
@@ -51,8 +93,8 @@ pub(crate) struct Removal {
     /// Whether the `[workspace.dependencies]` entry the dependency inherits
     /// goes too, because nothing else in the workspace depends on it.
     pub(crate) drops_inherited_entry: bool,
-    /// The member whose directory is deleted, if the key imports one.
-    pub(crate) member: Option<Member>,
+    /// What happens to the directory of the crate the key imports.
+    pub(crate) directory: Directory,
 }
 
 /// What a finished run wrote, for the report.
@@ -61,6 +103,9 @@ struct Written {
     /// Whether the workspace manifest, a different file from the composed
     /// CLI's, was written.
     workspace_manifest: bool,
+    /// The project as Cargo reads it once every write is done, which says
+    /// whether a kept directory is still a workspace member.
+    document: Metadata,
 }
 
 /// What a person runs again once they have checked whatever a failed run
@@ -94,10 +139,12 @@ impl Removal {
         let regenerated =
             generated_file::regenerate_recording(changes, command_line, &self.workspace_root)?;
         let workspace_manifest = self.take_out_dependency(changes)?;
-        self.ensure_it_still_resolves(changes, command_line.identity().package_name())?;
+        let document =
+            self.ensure_it_still_resolves(changes, command_line.identity().package_name())?;
         Ok(Written {
             regenerated,
             workspace_manifest,
+            document,
         })
     }
 
@@ -108,9 +155,10 @@ impl Removal {
     }
 
     /// Removes the key's dependency, the `[workspace.dependencies]` entry
-    /// it inherits when nothing else uses it, and a member's `members`
-    /// entry, and writes what changed. Returns whether a workspace manifest
-    /// that is a different file from the composed CLI's was written.
+    /// it inherits when nothing else uses it, and the `members` entry of a
+    /// member whose directory is deleted, and writes what changed. A kept
+    /// directory keeps its `members` entry. Returns whether a workspace
+    /// manifest that is a different file from the composed CLI's was written.
     fn take_out_dependency(&mut self, changes: &mut Changes) -> Result<bool, Failure> {
         let Some(dependency_key) = &self.dependency_key else {
             return Ok(false);
@@ -127,8 +175,11 @@ impl Removal {
         if self.drops_inherited_entry {
             edited |= workspace.remove_workspace_dependency(dependency_key);
         }
-        if let Some(member) = &self.member {
-            edited |= workspace.remove_workspace_member(&member.directory);
+        match &self.directory {
+            Directory::Deleted(member) => {
+                edited |= workspace.remove_workspace_member(&member.directory);
+            }
+            Directory::NotAMember | Directory::Kept(_) => {}
         }
 
         self.manifests.cli().write(changes)?;
@@ -142,13 +193,18 @@ impl Removal {
     }
 
     /// Reads the project the way Cargo now does, inside the run so that a
-    /// failure puts everything back, and checks that the key is gone.
+    /// failure puts everything back, checks that the key is gone, and
+    /// returns what Cargo read.
     ///
     /// Reading can rewrite `Cargo.lock`, which is recorded first. A
     /// dependency line removed from a manifest leaves the lock stale, and a
     /// build that must not change it fails until something brings it up to
     /// date.
-    fn ensure_it_still_resolves(&self, changes: &mut Changes, package: &str) -> Outcome {
+    fn ensure_it_still_resolves(
+        &self,
+        changes: &mut Changes,
+        package: &str,
+    ) -> Result<Metadata, Failure> {
         let document = metadata::fetch_recording(changes, &self.workspace_root)?;
 
         let still_listed = document
@@ -164,29 +220,44 @@ impl Removal {
                 .declares_dependency_key(&name),
             Err(_) => false,
         };
-        ensure_it_is_gone(&self.key, still_listed, still_a_dependency)
+        ensure_it_is_gone(&self.key, still_listed, still_a_dependency)?;
+        Ok(document)
     }
 
-    /// Deletes the member's directory, if there is one, and reports it.
+    /// Settles the directory once every write has succeeded: deletes a
+    /// private member's and reports it, or reports a shared member's as kept,
+    /// asking `has_member_in`, which answers from the project as Cargo reads
+    /// it now, whether it is still a workspace member.
     ///
-    /// Runs after the writes have all succeeded and cannot be undone by the
-    /// rollback; git is the way back. If it fails partway, the manifests are
-    /// already updated, and the failure says so and says how to get back
-    /// what was deleted.
-    fn delete_the_directory(&self) -> Outcome {
-        let Some(member) = &self.member else {
-            return Ok(());
-        };
-        std::fs::remove_dir_all(&member.directory)
-            .map_err(|error| deletion_failure(&member.relative, &member.from_top_level, error))?;
-        report(format!("deleted {}", member.relative));
-        Ok(())
+    /// A deletion cannot be undone by the rollback; git is the way back. If it
+    /// fails partway, the manifests are already updated, and the failure says
+    /// so and says how to get back what was deleted.
+    fn settle_the_directory(&self, has_member_in: impl FnOnce(&Path) -> bool) -> Outcome {
+        match &self.directory {
+            Directory::NotAMember => Ok(()),
+            Directory::Deleted(member) => {
+                std::fs::remove_dir_all(&member.directory).map_err(|error| {
+                    deletion_failure(&member.relative, &member.from_top_level, error)
+                })?;
+                report(format!("deleted {}", member.relative));
+                Ok(())
+            }
+            Directory::Kept(kept) => {
+                let membership = if has_member_in(&kept.directory) {
+                    Membership::StillAMember
+                } else {
+                    Membership::NoLongerAMember
+                };
+                report(kept_line(&kept.relative, membership));
+                Ok(())
+            }
+        }
     }
 }
 
 /// Prepares a removal with `prepare` and writes everything it describes:
-/// either every write, then the deletion, or none of the writes and a
-/// report of why.
+/// either every write, then the directory settled (deleted, or kept and said
+/// so), or none of the writes and a report of why.
 ///
 /// `prepare` runs inside the same [`rollback::attempt`] as the writes, so
 /// whatever it records, such as the lockfile its `cargo metadata` may
@@ -222,7 +293,7 @@ pub(crate) fn finish(
         report(line);
     }
 
-    removal.delete_the_directory()
+    removal.settle_the_directory(|directory| written.document.has_member_in(directory))
 }
 
 /// The lines reported once a run has written everything, one per file and
@@ -245,6 +316,22 @@ fn report_lines(
         lines.push(format!("updated {}", workspace_manifest.display()));
     }
     lines
+}
+
+/// The line for a shared member's directory that `remove` kept, `relative`
+/// spelled from the workspace root: what it kept and why, and, when the
+/// import was all that made it a workspace member, that it no longer is and
+/// how to build it on its own again.
+fn kept_line(relative: &str, membership: Membership) -> String {
+    let kept =
+        format!("kept {relative}: it is shared (its publish is not false), so it is the product's");
+    match membership {
+        Membership::StillAMember => format!("{kept}; delete it by hand if nothing ships it"),
+        Membership::NoLongerAMember => format!(
+            "{kept}; it is no longer a workspace member, so name it in [workspace] members or \
+             exclude to build it on its own, or delete it by hand if nothing ships it"
+        ),
+    }
 }
 
 /// Fails if the key is still in `tasks` or is still a dependency after the
@@ -298,7 +385,8 @@ mod tests {
     use rituals_compose::rollback::{self, Changes, Wording};
 
     use super::{
-        Member, Removal, deletion_failure, ensure_it_is_gone, relative_to, report_lines, retry,
+        Directory, Kept, Member, Membership, Removal, deletion_failure, ensure_it_is_gone,
+        kept_line, relative_to, report_lines, retry,
     };
     use crate::test_support::{ScratchDir, Snapshot, TestOutcome, snapshot};
 
@@ -370,11 +458,22 @@ mod tests {
                 workspace_root: self.workspace_root.clone(),
                 dependency_key: Some("lint".to_string()),
                 drops_inherited_entry: true,
-                member: Some(Member {
+                directory: Directory::Deleted(Member {
                     directory: self.workspace_root.join("tasks/lint"),
                     relative: "tasks/lint".to_string(),
                     from_top_level: PathBuf::from("project/tasks/lint"),
                 }),
+            })
+        }
+
+        /// The same removal, for a `lint` that is shared, and so kept.
+        fn keeping(&self) -> Result<Removal, Box<dyn Error>> {
+            Ok(Removal {
+                directory: Directory::Kept(Kept {
+                    directory: self.workspace_root.join("tasks/lint"),
+                    relative: "tasks/lint".to_string(),
+                }),
+                ..self.removal()?
             })
         }
 
@@ -410,6 +509,15 @@ mod tests {
             "a step before the simulated failure failed: {reported}"
         );
         reported
+    }
+
+    /// The membership question for a directory `remove` deletes or never
+    /// had, which only a kept directory asks.
+    fn not_asked(directory: &std::path::Path) -> bool {
+        unreachable!(
+            "only a kept directory asks whether it is still a member, not {}",
+            directory.display()
+        )
     }
 
     /// A command line built as `bin`, reached through `path`.
@@ -531,7 +639,7 @@ mod tests {
         let project = ScratchProject::new("inherited-entry-stays")?;
         let mut removal = project.removal()?;
         removal.drops_inherited_entry = false;
-        removal.member = None;
+        removal.directory = Directory::NotAMember;
 
         let root = removal.workspace_root.clone();
         rollback::attempt(Wording::project(&root, "retry"), |changes| {
@@ -558,7 +666,7 @@ mod tests {
         let project = ScratchProject::new("no-dependency")?;
         let mut removal = project.removal()?;
         removal.dependency_key = None;
-        removal.member = None;
+        removal.directory = Directory::NotAMember;
         let workspace_before = std::fs::read_to_string(&project.workspace_manifest_path)?;
 
         let root = removal.workspace_root.clone();
@@ -693,7 +801,7 @@ mod tests {
         let project = ScratchProject::new("delete")?;
         let removal = project.removal()?;
 
-        removal.delete_the_directory()?;
+        removal.settle_the_directory(not_asked)?;
 
         assert!(!project.workspace_root.join("tasks/lint").exists());
         assert!(
@@ -707,13 +815,85 @@ mod tests {
     fn a_key_with_no_member_deletes_nothing() -> TestOutcome {
         let project = ScratchProject::new("delete-nothing")?;
         let mut removal = project.removal()?;
-        removal.member = None;
+        removal.directory = Directory::NotAMember;
         let before = project.snapshot()?;
 
-        removal.delete_the_directory()?;
+        removal.settle_the_directory(not_asked)?;
 
         assert_eq!(project.snapshot()?, before);
         Ok(())
+    }
+
+    /// A shared member's directory is kept whole, and whether it is still a
+    /// workspace member is asked about that directory and no other.
+    #[test]
+    fn a_kept_directory_is_left_as_it_is_and_its_membership_asked_about() -> TestOutcome {
+        let project = ScratchProject::new("keep")?;
+        let removal = project.keeping()?;
+        let before = project.snapshot()?;
+        let mut asked = Vec::new();
+
+        removal.settle_the_directory(|directory| {
+            asked.push(directory.to_path_buf());
+            false
+        })?;
+
+        assert_eq!(project.snapshot()?, before, "keeping deletes nothing");
+        assert_eq!(asked, [project.workspace_root.join("tasks/lint")]);
+        Ok(())
+    }
+
+    /// Keeping a shared member takes out exactly what importing it wrote:
+    /// the key, the dependency and the `[workspace.dependencies]` entry it
+    /// inherits. Its `members` entry is the workspace's, and stays.
+    #[test]
+    fn a_kept_member_loses_its_import_and_keeps_its_members_entry() -> TestOutcome {
+        let project = ScratchProject::new("keep-take-out")?;
+        let mut removal = project.keeping()?;
+
+        let root = removal.workspace_root.clone();
+        let workspace_written = rollback::attempt(Wording::project(&root, "retry"), |changes| {
+            removal.unlist(changes)?;
+            removal.take_out_dependency(changes)
+        })?;
+
+        assert!(
+            workspace_written,
+            "the inherited entry left the workspace manifest"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&project.cli_manifest_path)?,
+            "[package]\nname = \"demo-ritual\"\nversion = \"0.1.0\"\n\n[dependencies]\n\n\
+             [package.metadata.ritual]\ntasks = [\n]\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&project.workspace_manifest_path)?,
+            "[workspace]\nmembers = [\n    \"ritual\",\n    \"tasks/lint\",\n]\n\
+             resolver = \"3\"\n\n[workspace.dependencies]\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_kept_line_says_why_and_what_to_do_with_it() {
+        assert_eq!(
+            kept_line("lints/greet", Membership::StillAMember),
+            "kept lints/greet: it is shared (its publish is not false), so it is the product's; \
+             delete it by hand if nothing ships it"
+        );
+    }
+
+    /// A crate that was a member only because the composed CLI depended on
+    /// it is no longer one once that dependency goes, and Cargo then refuses
+    /// to build it on its own; the line says so, and what fixes it.
+    #[test]
+    fn the_kept_line_says_when_the_directory_is_no_longer_a_member() {
+        assert_eq!(
+            kept_line("lints/greet", Membership::NoLongerAMember),
+            "kept lints/greet: it is shared (its publish is not false), so it is the product's; \
+             it is no longer a workspace member, so name it in [workspace] members or exclude \
+             to build it on its own, or delete it by hand if nothing ships it"
+        );
     }
 
     /// A directory that cannot be deleted must not be reported as put back:
@@ -727,7 +907,7 @@ mod tests {
         std::fs::remove_dir_all(project.workspace_root.join("tasks/lint"))?;
         let removal = project.removal()?;
 
-        let Err(failure) = removal.delete_the_directory() else {
+        let Err(failure) = removal.settle_the_directory(not_asked) else {
             return Err("deleting a missing directory should fail".into());
         };
 
