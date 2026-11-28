@@ -44,6 +44,10 @@ fn written_path(project: &Project, key: &str) -> support::Outcome<String> {
 fn a_task_that_shares_only_the_root_with_the_project_is_written_absolute_and_runs() -> TestOutcome {
     in_checkout(|checkout| {
         let working_dir = TempDir::new("import-path-shares-only-the-root")?;
+        // The task sits under the checkout's target directory, inside this
+        // workspace's root, which changes nothing: Cargo doesn't check which
+        // workspace a path dependency is a member of, and the task's manifest
+        // inherits nothing from one.
         let far = TempDir::new_in(parent_of(ritual_binary())?, "import-path-far")?;
         if first_directory(working_dir.path()) == first_directory(far.path()) {
             let reason = format!(
