@@ -8,7 +8,8 @@
 //! A project under the system temporary directory and a task beside the
 //! `ritual` binary this suite was built with, in this checkout's target
 //! directory, share only the root on Linux and macOS as this suite is run,
-//! by hand and in CI, so the first story puts the two there.
+//! by hand and in CI, so the first story puts the two there. On a machine
+//! laid out otherwise it skips out loud, and with `CI` set it fails instead.
 
 mod support;
 
@@ -45,12 +46,21 @@ fn a_task_that_shares_only_the_root_with_the_project_is_written_absolute_and_run
         let working_dir = TempDir::new("import-path-shares-only-the-root")?;
         let far = TempDir::new_in(parent_of(ritual_binary())?, "import-path-far")?;
         if first_directory(working_dir.path()) == first_directory(far.path()) {
-            report_skip(&format!(
+            let reason = format!(
                 "it needs a project and a task that share only the root, and {} and {} share {:?}",
                 working_dir.path().display(),
                 far.path().display(),
                 first_directory(far.path())
-            ));
+            );
+            // The first story in this suite to fail rather than skip under
+            // CI: none before it reads `CI`. It is the only test that runs a
+            // whole `import` to an absolute path, and CI's runner keeps the
+            // checkout under `/home` and temp under `/tmp`, so a skip there
+            // means the layout moved and the proof is gone, which must be red.
+            if std::env::var_os("CI").is_some() {
+                return Err(format!("CI is set, so this may not skip: {reason}").into());
+            }
+            report_skip(&reason);
             return Ok(());
         }
         let project = Project::scaffold(checkout, working_dir.path(), "demo", &[])?;
