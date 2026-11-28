@@ -522,6 +522,27 @@ has already moved and Cargo reads the project as it should.
 `add` is `create`'s old name: it still works in 0.2.0, says on standard
 error that it is deprecated, and goes in 0.3.0.
 
+### When Cargo cannot run
+
+Every command but `regenerate` first asks Cargo where it is, with
+`cargo locate-project`, using the `cargo` that started it under
+`cargo ritual`, and otherwise the first `cargo` on `PATH`. When that `cargo`
+cannot answer, such as a toolchain manager's shim with no toolchain set for
+the directory, the command stops before it writes anything and prints what
+the `cargo` said:
+
+```text
+ritual: cargo locate-project failed: <what that cargo printed>
+```
+
+`regenerate` reads the project with `cargo metadata` instead, and stops the
+same way, with `cargo metadata failed:` and that `cargo`'s words.
+
+Only Cargo saying it found no `Cargo.toml` at or above the directory counts
+as being outside any project, so a `cargo` that cannot run never leads
+`new` or `create` to scaffold, or another command to say the project is not
+its own.
+
 ## Where next
 
 - [`rituals` on docs.rs](https://docs.rs/rituals) covers writing tasks and

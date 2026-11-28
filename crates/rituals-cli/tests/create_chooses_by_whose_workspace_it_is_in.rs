@@ -167,3 +167,60 @@ fn in_a_plain_cargo_workspace_create_is_refused_naming_the_way_out_it_has() -> T
         })
     })
 }
+
+/// A workspace root Cargo reads but ritual's TOML parser can't, written with
+/// a TOML 1.1 trailing comma in an inline table, is never taken for a root
+/// that declares no workspace: `create` stops, naming the manifest it could
+/// not parse, and writes nothing, where it once scaffolded a crate inside
+/// the workspace.
+#[test]
+fn below_a_root_ritual_cannot_parse_create_stops_and_writes_nothing() -> TestOutcome {
+    in_checkout(|checkout| {
+        let working_dir = TempDir::new("create-below-an-unparsed-root")?;
+        let root = working_dir.path();
+        write_text(
+            &root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"member\"]\nresolver = \"3\"\n\n\
+             [workspace.metadata.example]\ntable = { a = 1, b = 2, }\n",
+        )?;
+        a_plain_package(&root.join("member"))?;
+        let work = root.join("work");
+        std::fs::create_dir(&work)?;
+        // Cargo 1.95 reads the trailing comma, and 1.85, the version this
+        // crate's `rust-version` names, refuses the root itself, and then
+        // the refusal is in Cargo's words. Either way the
+        // root is never taken for one that declares no workspace.
+        let located = support::process::cargo_query(
+            &work,
+            &["locate-project", "--workspace", "--message-format", "plain"],
+        )?;
+        let cargo_reads_the_root = located.exit_code == Some(0);
+
+        let before = snapshot_tree(root)?;
+        let outcome = run_ritual(
+            &work,
+            &["create", "lint", "--path", checkout.path_argument()?],
+        )?;
+        outcome.expect_failure("`ritual create lint --path <checkout>`");
+        let expected = if cargo_reads_the_root {
+            format!(
+                "parsing {} failed",
+                root.canonicalize()?.join("Cargo.toml").display()
+            )
+        } else {
+            "cargo cannot resolve a workspace for that directory".to_string()
+        };
+        assert!(
+            outcome.stderr.contains(&expected),
+            "expected `{expected}`; Cargo reads the root: {cargo_reads_the_root}; stderr \
+             was:\n{}",
+            outcome.stderr
+        );
+        assert_trees_identical(
+            "a `create` that couldn't read the root must write nothing",
+            &before,
+            &snapshot_tree(root)?,
+        );
+        Ok(())
+    })
+}

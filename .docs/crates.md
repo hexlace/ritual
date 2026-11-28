@@ -70,7 +70,11 @@ task's name, the last component, so a caller never re-reads it from the path.
 directory is in: `TheCommandLine` asking, `AnotherCommandLine` (a declared
 workspace with a member that declares a `tasks` list), or `NoCommandLine`. It
 asks with `cargo locate-project` and `cargo metadata --no-deps`, which resolve
-nothing and write nothing, so a task asks it before its run begins. Its own
+nothing and write nothing, so a task asks it before its run begins.
+`cargo locate-project` is asked through `workspace::locate`, which every
+caller shares: its answer is a root, no manifest, or a manifest Cargo cannot
+place, and a `cargo` that cannot run is a failure in its own words, never
+taken for no manifest. Its own
 project is the same test `fetch_in_its_own_project` makes. `create` asks it,
 and where no command line owns the workspace, asks
 `workspace::ensure_the_directory_stands_alone`, as `new` does, whether a crate

@@ -562,24 +562,29 @@ pub fn declares_a_task_crate(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Reports whether the manifest at `path` parses and declares a top-level
-/// `workspace` key.
+/// Reports whether the manifest at `path` declares a top-level `workspace`
+/// key.
 ///
 /// That is a real, declared workspace root, as opposed to an ordinary
-/// package that Cargo treats as its own implicit one-package workspace. Any
-/// failure to read or parse answers `false`. Twin of
-/// [`declares_a_task_crate`], which shares this contract: both parse
-/// read-only with [`toml_edit::ImDocument::parse`] and answer one
-/// structural question.
-#[must_use]
-pub(crate) fn declares_a_workspace(path: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(document) = toml_edit::ImDocument::parse(text) else {
-        return false;
-    };
-    document.get("workspace").is_some()
+/// package that Cargo treats as its own implicit one-package workspace. It
+/// parses read-only with [`toml_edit::ImDocument::parse`], as
+/// [`declares_a_task_crate`] does.
+///
+/// # Errors
+///
+/// Returns a [`Failure`] naming the manifest when it cannot be read or does
+/// not parse. Its callers ask about a root manifest Cargo has just found, so
+/// a manifest that can't be read has not said it declares no workspace, and
+/// is never taken for one that doesn't: that would let `create` scaffold
+/// inside a workspace it never checked.
+pub(crate) fn declares_a_workspace(path: &Path) -> Result<bool, Failure> {
+    let text = std::fs::read_to_string(path).map_err(|error| {
+        Failure::new(format!("reading {} failed", path.display())).caused_by(error)
+    })?;
+    let document = toml_edit::ImDocument::parse(text).map_err(|error| {
+        Failure::new(format!("parsing {} failed", path.display())).caused_by(error)
+    })?;
+    Ok(document.get("workspace").is_some())
 }
 
 /// Computes the forward-slash `path = "…"` value a dependency at
@@ -1203,7 +1208,7 @@ mod tests {
         let path = scratch.path().join("Cargo.toml");
         std::fs::write(&path, "[workspace]\nmembers = []\nresolver = \"3\"\n")?;
 
-        assert!(declares_a_workspace(&path));
+        assert!(declares_a_workspace(&path)?);
         Ok(())
     }
 
@@ -1216,23 +1221,34 @@ mod tests {
             "[package]\nname = \"pkg\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
         )?;
 
-        assert!(!declares_a_workspace(&path));
+        assert!(!declares_a_workspace(&path)?);
         Ok(())
     }
 
     #[test]
-    fn declares_a_workspace_is_false_for_a_missing_manifest() {
+    fn a_missing_manifest_is_a_failure_naming_it_not_an_answer() {
         let path = Path::new("/does/not/exist/Cargo.toml");
-        assert!(!declares_a_workspace(path));
+        let failure = declares_a_workspace(path)
+            .map(|_| ())
+            .err()
+            .map(|failure| failure.to_string());
+        assert_eq!(
+            failure.as_deref(),
+            Some("reading /does/not/exist/Cargo.toml failed")
+        );
     }
 
     #[test]
-    fn declares_a_workspace_is_false_for_a_manifest_that_does_not_parse() -> TestOutcome {
+    fn a_manifest_that_does_not_parse_is_a_failure_naming_it_not_an_answer() -> TestOutcome {
         let scratch = ScratchDir::new("declares-a-workspace-unparseable")?;
         let path = scratch.path().join("Cargo.toml");
         std::fs::write(&path, "this is not valid TOML {{{")?;
 
-        assert!(!declares_a_workspace(&path));
+        let failure = declares_a_workspace(&path)
+            .map(|_| ())
+            .err()
+            .map(|failure| failure.to_string());
+        assert_eq!(failure, Some(format!("parsing {} failed", path.display())));
         Ok(())
     }
 }

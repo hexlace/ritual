@@ -17,47 +17,230 @@
 //! root of the workspace a directory is in — see [`root`] — and which
 //! `Cargo.lock` a `cargo metadata` run there may write, so a task can record
 //! it before that run — see [`lockfile`].
+//!
+//! Every question about where a directory's project is goes through one
+//! crate-private function, `locate`, and Cargo has three answers to it: a
+//! workspace root, no manifest at or above the directory, or a manifest it
+//! cannot place in a workspace. A `cargo` that could not answer at all,
+//! such as a toolchain manager's shim with no toolchain set for the
+//! directory, is none of them: it is a [`Failure`] in its own words, so no
+//! caller can read it as "there is no project here" without writing that
+//! down.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Output};
 
 use rituals::{Failure, Outcome};
 
 use crate::{cargo, manifest};
 
-/// What `cargo locate-project` answered.
+/// The exit status Cargo documents for every error of its own: "Cargo
+/// failed to complete".
+const CARGO_FAILED: i32 = 101;
+
+/// How Cargo opens the one error that says there is no `Cargo.toml` at or
+/// above the directory it was run in, followed by that directory. Seen,
+/// exiting [`CARGO_FAILED`], from `cargo locate-project` with and without
+/// `--workspace`, on 1.85.0, 1.94.1, 1.95.0 and 1.99.1, run in an empty
+/// directory.
+const NO_MANIFEST_OPENING: &str = "error: could not find `Cargo.toml` in `";
+
+/// What follows the directory in the same error. Where a `cargo.toml` in
+/// the wrong case was found on the way up, Cargo adds a clause after it,
+/// naming that file; the answer is still that there is no manifest.
+const NO_MANIFEST_CLOSING: &str = "` or any parent directory";
+
+/// Where Cargo places a directory, when it ran and answered.
+///
+/// There is no variant for a `cargo` that could not answer: that is the
+/// [`Failure`] [`locate`] returns instead, so "no project here" is only ever
+/// [`Located::NoManifest`], which only Cargo's own words make.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Located {
-    /// It found a manifest, at this path.
-    Found(PathBuf),
-    /// It exited unsuccessfully, with this stderr.
-    NotFound(String),
+    /// The root manifest of the workspace Cargo resolves for the directory.
+    Root(PathBuf),
+    /// Cargo found no `Cargo.toml` at or above the directory, and said so in
+    /// these words: there is no project here.
+    NoManifest(String),
+    /// Cargo found a manifest at or above the directory but cannot place it
+    /// in a workspace, and said why in these words: a package under a root
+    /// that does not list it, or a manifest it cannot parse.
+    Unplaced(String),
 }
 
-/// Runs `cargo locate-project [--workspace] --message-format plain` in
-/// `directory`, through [`cargo::command`].
+/// Asks Cargo where `directory`'s workspace is, through [`cargo::command`].
 ///
-/// A non-zero exit is one of the two answers this decision tree reads, not
-/// a tool failure — only a failure to run `cargo` at all is a [`Failure`].
-pub(crate) fn locate_project(directory: &Path, workspace: bool) -> Result<Located, Failure> {
-    let mut arguments = vec!["locate-project"];
-    if workspace {
-        arguments.push("--workspace");
-    }
-    arguments.extend(["--message-format", "plain"]);
+/// # Errors
+///
+/// Returns a [`Failure`] when `cargo` cannot be started, and
+/// `cargo locate-project failed: ` with what it printed when it ran and
+/// gave none of [`Located`]'s answers.
+pub(crate) fn locate(directory: &Path) -> Result<Located, Failure> {
+    locate_with(&cargo::command, directory)
+}
 
-    let output = cargo::command()
+/// [`locate`], with the `cargo` it runs made by `new_cargo`, so a test can
+/// stand a `cargo` that cannot run in for the real one.
+///
+/// Asks `cargo locate-project --workspace` first: it answers a root or "no
+/// manifest" in one call, which is every answer a working Cargo gives in a
+/// project or outside one. Any other failure is asked again without
+/// `--workspace`, which only looks for the nearest manifest and parses
+/// nothing. When that finds one, Cargo did run, and the first failure was
+/// its reason for not placing the manifest in a workspace. When it does
+/// not, neither call answered, and the first one's words are the failure.
+fn locate_with(new_cargo: &impl Fn() -> Command, directory: &Path) -> Result<Located, Failure> {
+    let workspace_words = match ask(new_cargo, directory, Scope::Workspace)? {
+        Answer::Manifest(root_manifest) => {
+            assert!(
+                is_a_manifest_path(&root_manifest),
+                "`printed_manifest` answers a manifest only for a path to a Cargo.toml"
+            );
+            return Ok(Located::Root(root_manifest));
+        }
+        Answer::NoManifest(words) => return Ok(Located::NoManifest(words)),
+        Answer::Failed(words) => words,
+    };
+    match ask(new_cargo, directory, Scope::Package)? {
+        Answer::Manifest(_unplaced_manifest) => {
+            assert!(
+                !workspace_words.is_empty(),
+                "a failed call always says how: `answer_of` gives an empty stderr the exit status"
+            );
+            Ok(Located::Unplaced(workspace_words))
+        }
+        Answer::NoManifest(_) | Answer::Failed(_) => Err(not_answered(&workspace_words)),
+    }
+}
+
+/// Which manifest one `cargo locate-project` call is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// `--workspace`: the root manifest of the directory's workspace.
+    Workspace,
+    /// No flag: the nearest manifest at or above the directory.
+    Package,
+}
+
+/// What one `cargo locate-project` call answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Answer {
+    /// It printed this manifest's path.
+    Manifest(PathBuf),
+    /// It said, in these words, that there is no `Cargo.toml` at or above the
+    /// directory.
+    NoManifest(String),
+    /// It exited unsuccessfully any other way, and these words say how.
+    Failed(String),
+}
+
+/// Runs `cargo locate-project [--workspace] --message-format plain --color
+/// never` in `directory`, with the `cargo` `new_cargo` makes, and reads what
+/// it answered.
+///
+/// `--color never` keeps Cargo's words plain whatever `CARGO_TERM_COLOR` or
+/// a `term.color` setting asks for, so its no-manifest error reads the same
+/// everywhere and the words a failure quotes hold no escape codes.
+fn ask(
+    new_cargo: &impl Fn() -> Command,
+    directory: &Path,
+    scope: Scope,
+) -> Result<Answer, Failure> {
+    let mut arguments = vec!["locate-project"];
+    match scope {
+        Scope::Workspace => arguments.push("--workspace"),
+        Scope::Package => {}
+    }
+    arguments.extend(["--message-format", "plain", "--color", "never"]);
+
+    let output = new_cargo()
         .args(&arguments)
         .current_dir(directory)
         .output()
         .map_err(|error| Failure::new("running `cargo locate-project` failed").caused_by(error))?;
+    Ok(answer_of(&output))
+}
 
+/// The answer one `cargo locate-project` call's `output` stands for.
+///
+/// "No manifest" is told from every other failure by Cargo's own words and
+/// its own exit status, and by nothing else: a `cargo` that could not run
+/// exits unsuccessfully too, with words of its own, and the exit status
+/// alone cannot tell the two apart, since Cargo exits [`CARGO_FAILED`] for
+/// every error it reports.
+fn answer_of(output: &Output) -> Answer {
     if output.status.success() {
-        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        Ok(Located::Found(PathBuf::from(path)))
-    } else {
-        Ok(Located::NotFound(
-            String::from_utf8_lossy(&output.stderr).trim().to_string(),
-        ))
+        return printed_manifest(&String::from_utf8_lossy(&output.stdout));
     }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if says_there_is_no_manifest(output.status, &stderr) {
+        assert!(
+            !stderr.is_empty(),
+            "Cargo's no-manifest error is a line of stderr, so stderr holds it"
+        );
+        return Answer::NoManifest(stderr);
+    }
+    if stderr.is_empty() {
+        // Nothing was said, so the status is all there is to report: an exit
+        // code, or the signal that ended it.
+        return Answer::Failed(format!("{}, with nothing on stderr", output.status));
+    }
+    Answer::Failed(stderr)
+}
+
+/// The answer a `cargo locate-project` that exited successfully stands for,
+/// given what it printed on `stdout`.
+///
+/// Cargo prints the absolute path of a `Cargo.toml`. Anything else, an empty
+/// line above all, has not said where the project is, so it is a failure
+/// that quotes it: taken for a manifest, it would be one no caller can
+/// read, and a directory allowed or refused on no answer at all.
+fn printed_manifest(stdout: &str) -> Answer {
+    let printed = stdout.trim();
+    let path = Path::new(printed);
+    if is_a_manifest_path(path) {
+        return Answer::Manifest(path.to_path_buf());
+    }
+    Answer::Failed(format!(
+        "it exited successfully but printed `{printed}`, which is not the path of a Cargo.toml"
+    ))
+}
+
+/// Whether `path` is what Cargo prints for a manifest: an absolute path to a
+/// file called `Cargo.toml`, which always has a directory above it.
+fn is_a_manifest_path(path: &Path) -> bool {
+    path.is_absolute() && path.file_name() == Some(OsStr::new("Cargo.toml"))
+}
+
+/// Whether a `cargo locate-project` that ended with `status` and printed
+/// `stderr` is Cargo saying there is no manifest at or above the directory.
+///
+/// Any line of `stderr` may be it, so a warning Cargo prints ahead of its
+/// error does not hide the answer.
+fn says_there_is_no_manifest(status: ExitStatus, stderr: &str) -> bool {
+    match status.code() {
+        Some(CARGO_FAILED) => stderr.lines().any(is_the_no_manifest_error),
+        Some(_) | None => false,
+    }
+}
+
+/// Whether `line` is Cargo's error for a directory with no `Cargo.toml` at
+/// or above it: [`NO_MANIFEST_OPENING`], the directory, then
+/// [`NO_MANIFEST_CLOSING`].
+fn is_the_no_manifest_error(line: &str) -> bool {
+    line.strip_prefix(NO_MANIFEST_OPENING)
+        .is_some_and(|rest| rest.contains(NO_MANIFEST_CLOSING))
+}
+
+/// The failure of a `cargo locate-project` that gave none of the answers
+/// ritual reads, in what it printed.
+fn not_answered(words: &str) -> Failure {
+    assert!(
+        !words.is_empty(),
+        "every unanswered call says how: Cargo's words, or `answer_of`'s exit status"
+    );
+    Failure::new(format!("cargo locate-project failed: {words}"))
 }
 
 /// The root of the workspace Cargo resolves for `directory`: the directory
@@ -91,34 +274,36 @@ pub(crate) fn locate_project(directory: &Path, workspace: bool) -> Result<Locate
 /// # Errors
 ///
 /// Returns a [`Failure`] naming `cargo locate-project` when cargo could not
-/// be run, or `cargo locate-project failed: ` and cargo's own words when it
-/// found no workspace for `directory`, the same condition in which `cargo
-/// metadata` would fail.
+/// be started, and `cargo locate-project failed: ` with what it printed
+/// otherwise: Cargo's own words when it found no workspace for `directory`,
+/// the same condition in which `cargo metadata` would fail, and a `cargo`
+/// that could not run in its own.
 pub fn root(directory: &Path) -> Result<PathBuf, Failure> {
-    match locate_project(directory, true)? {
-        Located::Found(root_manifest) => directory_of(&root_manifest),
-        Located::NotFound(stderr) => Err(Failure::new(format!(
-            "cargo locate-project failed: {stderr}"
-        ))),
+    match locate(directory)? {
+        Located::Root(root_manifest) => Ok(directory_of(&root_manifest)),
+        Located::NoManifest(words) | Located::Unplaced(words) => Err(not_answered(&words)),
     }
 }
 
 /// The directory holding the manifest `cargo locate-project` printed.
 ///
-/// What cargo printed is the one input here that is not this process's own,
-/// so a path with no directory above it, which cargo does not print, is a
-/// failure that says what was printed rather than a panic.
-fn directory_of(root_manifest: &Path) -> Result<PathBuf, Failure> {
-    root_manifest
-        .parent()
-        .filter(|directory| !directory.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .ok_or_else(|| {
-            Failure::new(format!(
-                "cargo locate-project printed `{}`, which is not a file in a directory",
-                root_manifest.display()
-            ))
-        })
+/// What Cargo printed was checked where it was read: `printed_manifest`
+/// makes a [`Located::Root`] only of an absolute path to a `Cargo.toml`, and
+/// such a path always has a directory above it.
+fn directory_of(root_manifest: &Path) -> PathBuf {
+    assert!(
+        is_a_manifest_path(root_manifest),
+        "`printed_manifest` makes a manifest only of an absolute path to a Cargo.toml"
+    );
+    let directory = root_manifest.parent().map_or_else(
+        || unreachable!("an absolute path to a file has a directory above it"),
+        Path::to_path_buf,
+    );
+    assert!(
+        directory.is_absolute(),
+        "an absolute path's parent is at least the root directory"
+    );
+    directory
 }
 
 /// The `Cargo.lock` a `cargo metadata` run in `directory` may write.
@@ -160,9 +345,7 @@ fn directory_of(root_manifest: &Path) -> Result<PathBuf, Failure> {
 ///
 /// # Errors
 ///
-/// Returns a [`Failure`] naming `cargo locate-project` when cargo could not
-/// be run, or with cargo's own words when it found no workspace for
-/// `directory`, the same condition in which `cargo metadata` would fail.
+/// Fails exactly as [`root`] does.
 pub fn lockfile(directory: &Path) -> Result<PathBuf, Failure> {
     root(directory).map(|root| root.join("Cargo.lock"))
 }
@@ -226,9 +409,9 @@ pub struct Refusal {
 ///
 /// An ordinary package with no `[workspace]` table is neither case: Cargo
 /// reports it as its own implicit one-package workspace root, and a crate
-/// written under it builds standalone. That is also why this check runs
-/// `cargo locate-project` twice rather than walking the tree upward looking
-/// for a `[workspace]` table — a walk stopping at the first ancestor
+/// written under it builds standalone. That is also why this check asks
+/// `cargo locate-project` rather than walking the tree upward looking for a
+/// `[workspace]` table — a walk stopping at the first ancestor
 /// manifest that declares one gets the `exclude` case wrong: once a
 /// directory the root's `exclude` covers has its own `Cargo.toml`, Cargo
 /// reports it as its own implicit root, even though an ancestor above it
@@ -270,11 +453,13 @@ pub struct Refusal {
 /// Returns `refusal` rendered against a declared workspace root above
 /// `directory`, `refusal` rendered against a manifest Cargo cannot resolve
 /// a workspace for, or a [`Failure`] naming `cargo locate-project` when
-/// cargo itself could not be run.
+/// cargo itself could not be run, in its own words. A `cargo` that could not
+/// run has not said there is no manifest here, so it is never taken for a
+/// directory a crate stands alone in.
 pub fn ensure_the_directory_stands_alone(directory: &Path, refusal: &Refusal) -> Outcome {
-    match locate_project(directory, true)? {
-        Located::Found(root_manifest) => {
-            if manifest::declares_a_workspace(&root_manifest) {
+    match locate(directory)? {
+        Located::Root(root_manifest) => {
+            if manifest::declares_a_workspace(&root_manifest)? {
                 return Err(declared_workspace_refusal(
                     directory,
                     refusal,
@@ -283,13 +468,13 @@ pub fn ensure_the_directory_stands_alone(directory: &Path, refusal: &Refusal) ->
             }
             Ok(())
         }
-        Located::NotFound(workspace_stderr) => match locate_project(directory, false)? {
-            Located::Found(_manifest_with_no_resolvable_workspace) => Err(
-                unresolvable_workspace_refusal(directory, refusal, &workspace_stderr),
-            ),
-            // No manifest at all, at or above directory: the common case.
-            Located::NotFound(_no_manifest_anywhere) => Ok(()),
-        },
+        Located::Unplaced(cargo_words) => Err(unresolvable_workspace_refusal(
+            directory,
+            refusal,
+            &cargo_words,
+        )),
+        // No manifest at all, at or above directory: the common case.
+        Located::NoManifest(_no_manifest_anywhere) => Ok(()),
     }
 }
 
@@ -349,8 +534,332 @@ fn unresolvable_workspace_refusal(
 
 #[cfg(test)]
 mod tests {
-    use super::{Refusal, directory_of, ensure_the_directory_stands_alone, lockfile, root};
+    use std::os::unix::process::ExitStatusExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, ExitStatus, Output};
+
+    use super::{
+        Answer, Located, Refusal, answer_of, directory_of, ensure_the_directory_stands_alone,
+        locate, locate_with, lockfile, root,
+    };
     use crate::test_support::{ScratchDir, TestOutcome};
+
+    /// What `cargo locate-project` printed in an empty directory, on 1.85.0,
+    /// 1.94.1, 1.95.0 and 1.99.1 alike, exiting 101, with the scratch
+    /// directory it named respelled `/work/empty`.
+    const CAPTURED_NO_MANIFEST: &str =
+        "error: could not find `Cargo.toml` in `/work/empty` or any parent directory";
+
+    /// What 1.95.0 printed in the same directory holding a `cargo.toml`, in
+    /// the wrong case, exiting 101.
+    const CAPTURED_NO_MANIFEST_BUT_LOWERCASE: &str = "error: could not find `Cargo.toml` in \
+         `/work/empty` or any parent directory, but found cargo.toml please try to rename it \
+         to Cargo.toml";
+
+    /// What 1.95.0's `cargo locate-project --workspace` printed in a package
+    /// under a root that does not list it, exiting 101, with the scratch
+    /// directory respelled `/work/acme`.
+    const CAPTURED_UNLISTED_MEMBER: &str = "error: current package believes it's in a \
+         workspace when it's not:\ncurrent:   /work/acme/member/Cargo.toml\nworkspace: \
+         /work/acme/Cargo.toml\n\nthis may be fixable by adding `member` to the \
+         `workspace.members` array of the manifest located at: /work/acme/Cargo.toml\n\
+         Alternatively, to keep it out of the workspace, add the package to the \
+         `workspace.exclude` array, or add an empty `[workspace]` table to the package's \
+         manifest.";
+
+    /// What rustup's `cargo` printed when the toolchain it was told to use is
+    /// not installed, exiting 1: a `cargo` that never ran.
+    const CAPTURED_RUSTUP_NO_TOOLCHAIN: &str = "error: override toolchain 'nope' is not \
+         installed: the RUSTUP_TOOLCHAIN environment variable specifies an uninstalled \
+         toolchain";
+
+    /// The output of a process that exited with `code`, printing `stdout` and
+    /// `stderr`, each with the line break a process ends its last line with.
+    fn exited(code: i32, stdout: &str, stderr: &str) -> Output {
+        Output {
+            // A wait status holds the exit code in its second byte.
+            status: ExitStatus::from_raw(code << 8),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_printed_path_is_the_manifest_answer() {
+        assert_eq!(
+            answer_of(&exited(0, "/work/acme/Cargo.toml\n", "")),
+            Answer::Manifest(PathBuf::from("/work/acme/Cargo.toml"))
+        );
+    }
+
+    /// Cargo's error for no manifest, in each form it was seen in, and after
+    /// a warning line ahead of it, is the no-manifest answer, keeping every
+    /// word Cargo printed.
+    #[test]
+    fn cargos_no_manifest_error_is_the_no_manifest_answer() {
+        let warned = format!("warning: an unrelated warning\n{CAPTURED_NO_MANIFEST}");
+        for stderr in [
+            CAPTURED_NO_MANIFEST,
+            CAPTURED_NO_MANIFEST_BUT_LOWERCASE,
+            warned.as_str(),
+        ] {
+            assert_eq!(
+                answer_of(&exited(101, "", &format!("{stderr}\n"))),
+                Answer::NoManifest(stderr.to_string())
+            );
+        }
+    }
+
+    /// Only Cargo's own exit status makes those words its answer: the same
+    /// line from a process exiting 1 is not Cargo's, and neither is half of
+    /// the error.
+    #[test]
+    fn the_no_manifest_words_are_its_answer_only_in_full_and_with_cargos_status() {
+        for (code, stderr) in [
+            (1, CAPTURED_NO_MANIFEST),
+            (101, "error: could not find `Cargo.toml` in `/work/empty`"),
+            (
+                101,
+                "note: could not find `Cargo.toml` in `/work/empty` or any parent directory",
+            ),
+        ] {
+            assert_eq!(
+                answer_of(&exited(code, "", &format!("{stderr}\n"))),
+                Answer::Failed(stderr.to_string()),
+                "exiting {code}"
+            );
+        }
+    }
+
+    /// A `cargo` that never ran, and Cargo's other errors, are failures in
+    /// their own words, never "no manifest".
+    #[test]
+    fn every_other_failure_is_a_failure_in_its_own_words() {
+        for (code, stderr) in [
+            (1, CAPTURED_RUSTUP_NO_TOOLCHAIN),
+            (101, CAPTURED_UNLISTED_MEMBER),
+        ] {
+            assert_eq!(
+                answer_of(&exited(code, "", &format!("{stderr}\n"))),
+                Answer::Failed(stderr.to_string())
+            );
+        }
+    }
+
+    /// A failure that printed nothing is reported by how it ended: its exit
+    /// code, or the signal that stopped it.
+    #[test]
+    fn a_failure_that_printed_nothing_says_how_it_ended() {
+        assert_eq!(
+            answer_of(&exited(3, "", "")),
+            Answer::Failed("exit status: 3, with nothing on stderr".to_string())
+        );
+        let killed = Output {
+            status: ExitStatus::from_raw(9),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+        let expected = format!("{}, with nothing on stderr", killed.status);
+        assert!(
+            expected.starts_with("signal: 9"),
+            "the status names the signal: {expected}"
+        );
+        assert_eq!(answer_of(&killed), Answer::Failed(expected));
+    }
+
+    /// The real Cargo, asked in an empty directory, answers "no manifest",
+    /// in exactly the words it prints when asked directly.
+    #[test]
+    fn the_real_cargo_finds_no_manifest_in_an_empty_directory() -> TestOutcome {
+        let scratch = ScratchDir::new("locate-no-manifest")?;
+        let cargo = std::env::var_os("CARGO").ok_or("CARGO is set for every test cargo runs")?;
+        let asked_directly = Command::new(cargo)
+            .args([
+                "locate-project",
+                "--workspace",
+                "--message-format",
+                "plain",
+                "--color",
+                "never",
+            ])
+            .current_dir(scratch.path())
+            .output()?;
+        let printed = String::from_utf8_lossy(&asked_directly.stderr)
+            .trim()
+            .to_string();
+        assert!(
+            printed.starts_with("error: could not find `Cargo.toml` in `"),
+            "expected Cargo's no-manifest error, as it was seen when this was written: {printed}"
+        );
+
+        assert_eq!(
+            locate(scratch.path()).map_err(|failure| failure.with_causes().to_string())?,
+            Located::NoManifest(printed)
+        );
+        Ok(())
+    }
+
+    /// A Cargo told to colour its output, as `CARGO_TERM_COLOR=always` does
+    /// in CI, still answers "no manifest" in an empty directory, in plain
+    /// words. Coloured, its error opens with escape codes and would read as
+    /// a failure.
+    #[test]
+    fn a_cargo_told_to_colour_still_finds_no_manifest_in_plain_words() -> TestOutcome {
+        let scratch = ScratchDir::new("locate-no-manifest-coloured")?;
+        let coloured = || {
+            let mut command = crate::cargo::command();
+            command.env("CARGO_TERM_COLOR", "always");
+            command
+        };
+
+        let located = locate_with(&coloured, scratch.path())
+            .map_err(|failure| failure.with_causes().to_string())?;
+        assert!(
+            matches!(&located, Located::NoManifest(words) if !words.contains('\u{1b}')),
+            "expected no manifest, in words with no escape codes: {located:?}"
+        );
+        Ok(())
+    }
+
+    /// The real Cargo finds the workspace root from a member.
+    #[test]
+    fn the_real_cargo_finds_the_root_from_a_member() -> TestOutcome {
+        let (scratch, resolved) = a_workspace_with_a_member("locate-root")?;
+
+        assert_eq!(
+            locate(&scratch.path().join("member"))
+                .map_err(|failure| failure.with_causes().to_string())?,
+            Located::Root(resolved.join("Cargo.toml"))
+        );
+        Ok(())
+    }
+
+    /// A package under a root that does not list it is a manifest Cargo
+    /// cannot place, with what `--workspace` said about it: the answer
+    /// `locate` reaches only through its second question.
+    #[test]
+    fn the_real_cargo_cannot_place_a_package_under_an_unlisting_root() -> TestOutcome {
+        let scratch = ScratchDir::new("locate-unplaced")?;
+        let member = scratch.path().join("not-listed");
+        std::fs::create_dir_all(member.join("src"))?;
+        std::fs::write(
+            scratch.path().join("Cargo.toml"),
+            "[workspace]\nmembers = []\nresolver = \"3\"\n",
+        )?;
+        std::fs::write(
+            member.join("Cargo.toml"),
+            "[package]\nname = \"not-listed\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )?;
+        std::fs::write(member.join("src/lib.rs"), "")?;
+
+        let located = locate(&member).map_err(|failure| failure.with_causes().to_string())?;
+        assert!(
+            matches!(
+                &located,
+                Located::Unplaced(words)
+                    if words.starts_with("error: current package believes it's in a workspace")
+            ),
+            "expected a manifest Cargo cannot place, in its own words: {located:?}"
+        );
+        Ok(())
+    }
+
+    /// Writes a shell script holding `body` as `cargo` in `directory`, and
+    /// returns its path, for [`stub_command`] to run.
+    fn a_stub_cargo(directory: &Path, body: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        let script = directory.join("cargo");
+        std::fs::write(&script, body)?;
+        Ok(script)
+    }
+
+    /// A command that runs the stub `script` the way `cargo` is run, its
+    /// arguments after it.
+    ///
+    /// The script is read by `/bin/sh` rather than executed itself. Tests run
+    /// in parallel threads, and a process another thread forks while this
+    /// one is writing the script holds the file open for writing until that
+    /// process execs, so executing the script straight after writing it can
+    /// fail with "text file busy". A file `sh` only reads has no such race.
+    fn stub_command(script: &Path) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.arg(script);
+        command
+    }
+
+    /// A `cargo` that cannot run fails both questions, and `locate` fails
+    /// with what it said, rather than answering "no manifest".
+    #[test]
+    fn a_cargo_that_cannot_run_is_a_failure_in_its_own_words() -> TestOutcome {
+        let scratch = ScratchDir::new("locate-cannot-run")?;
+        let stub = a_stub_cargo(
+            scratch.path(),
+            "echo 'error: no toolchain is set for this directory' >&2\nexit 1\n",
+        )?;
+
+        let failure = locate_with(&|| stub_command(&stub), scratch.path())
+            .err()
+            .ok_or("a cargo that cannot run must not answer")?;
+        assert_eq!(
+            failure.to_string(),
+            "cargo locate-project failed: error: no toolchain is set for this directory"
+        );
+        Ok(())
+    }
+
+    /// A `cargo` that exits successfully and prints nothing has not said
+    /// where the directory is, so `locate` fails rather than answering a
+    /// manifest no caller could read.
+    #[test]
+    fn a_cargo_that_succeeds_saying_nothing_is_a_failure() -> TestOutcome {
+        let scratch = ScratchDir::new("locate-silent-success")?;
+        let stub = a_stub_cargo(scratch.path(), "exit 0\n")?;
+
+        let failure = locate_with(&|| stub_command(&stub), scratch.path())
+            .err()
+            .ok_or("a cargo that printed no manifest must not answer")?;
+        assert_eq!(
+            failure.to_string(),
+            "cargo locate-project failed: it exited successfully but printed ``, which is not \
+             the path of a Cargo.toml"
+        );
+        Ok(())
+    }
+
+    /// A `cargo` that fails `--workspace` in words of its own and then says
+    /// there is no manifest has not said where the directory is: the first
+    /// failure stands.
+    #[test]
+    fn a_failure_then_no_manifest_is_the_first_failure() -> TestOutcome {
+        let scratch = ScratchDir::new("locate-failure-then-none")?;
+        let stub = a_stub_cargo(
+            scratch.path(),
+            &format!(
+                "if [ \"$2\" = --workspace ]; then echo 'error: the registry is locked' >&2; \
+                 exit 101; fi\necho '{CAPTURED_NO_MANIFEST}' >&2\nexit 101\n"
+            ),
+        )?;
+
+        let failure = locate_with(&|| stub_command(&stub), scratch.path())
+            .err()
+            .ok_or("an inconsistent cargo must not answer")?;
+        assert_eq!(
+            failure.to_string(),
+            "cargo locate-project failed: error: the registry is locked"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_cargo_that_cannot_be_started_is_a_failure_naming_the_call() -> TestOutcome {
+        let scratch = ScratchDir::new("locate-cannot-start")?;
+        let missing = scratch.path().join("no-such-cargo");
+
+        let failure = locate_with(&|| Command::new(&missing), scratch.path())
+            .err()
+            .ok_or("a cargo that cannot be started must not answer")?;
+        assert_eq!(failure.to_string(), "running `cargo locate-project` failed");
+        Ok(())
+    }
 
     /// A fixed [`Refusal`] every test below shares — the wording is not
     /// under test here, only the decision tree and that all three fields
@@ -510,7 +1019,14 @@ mod tests {
             let cargo =
                 std::env::var_os("CARGO").ok_or("CARGO is set for every test cargo runs")?;
             let cargo_answer = std::process::Command::new(cargo)
-                .args(["locate-project", "--workspace", "--message-format", "plain"])
+                .args([
+                    "locate-project",
+                    "--workspace",
+                    "--message-format",
+                    "plain",
+                    "--color",
+                    "never",
+                ])
                 .current_dir(&member)
                 .output()?;
             let cargo_stderr = String::from_utf8_lossy(&cargo_answer.stderr);
@@ -661,13 +1177,19 @@ mod tests {
     }
 
     #[test]
-    fn a_printed_path_with_no_directory_is_a_failure_that_names_it() {
-        for printed in ["", "/"] {
-            let failure = directory_of(std::path::Path::new(printed)).err();
+    fn a_success_that_printed_no_manifest_path_is_a_failure_that_quotes_it() {
+        for printed in [
+            "",
+            "/",
+            "Cargo.toml",
+            "/work/acme/",
+            "/work/acme/Cargo.lock",
+        ] {
             assert_eq!(
-                failure.map(|failure| failure.to_string()),
-                Some(format!(
-                    "cargo locate-project printed `{printed}`, which is not a file in a directory"
+                answer_of(&exited(0, &format!("{printed}\n"), "")),
+                Answer::Failed(format!(
+                    "it exited successfully but printed `{printed}`, which is not the path of \
+                     a Cargo.toml"
                 ))
             );
         }
@@ -676,8 +1198,8 @@ mod tests {
     #[test]
     fn the_directory_of_a_printed_manifest_is_the_one_holding_it() {
         assert_eq!(
-            directory_of(std::path::Path::new("/work/acme/Cargo.toml")).ok(),
-            Some(std::path::PathBuf::from("/work/acme"))
+            directory_of(std::path::Path::new("/work/acme/Cargo.toml")),
+            std::path::PathBuf::from("/work/acme")
         );
     }
 }

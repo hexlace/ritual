@@ -453,6 +453,28 @@ instead:
   fails loudly, and it is accepted for the same reason as the one case no
   check before writing can see, under [Collisions](#collisions).
 
+**"No project here" is Cargo's answer, never a `cargo` that could not
+answer.** Every one of these checks but `regenerate`'s starts with
+`workspace::locate`, which runs `cargo locate-project` and has three
+answers: a workspace root, no manifest at or above the directory, or a
+manifest Cargo cannot place in a workspace. `regenerate` reads its project
+with `cargo metadata`, whose failure it reports in that `cargo`'s words. A `cargo` that cannot run, such as a toolchain manager's shim with
+no toolchain set for the directory, exits unsuccessfully too, and reading
+every unsuccessful exit as "no manifest" once let `new` and `create` scaffold
+inside a project, and a project's own `remove` say the project was not its
+own. So "no manifest" is told apart by what Cargo prints for it, the line
+``error: could not find `Cargo.toml` in `…` or any parent directory``, and
+by Cargo's exit status for an error of its own, 101. The exit status alone
+cannot do it, since Cargo exits 101 for every error. Any other failure of
+`cargo locate-project --workspace` is asked again without `--workspace`,
+which parses nothing: a manifest found then is one Cargo could not place,
+with the first failure as Cargo's reason, and otherwise the first failure
+is the command's, reported in that `cargo`'s own words before anything is
+written. That failure is not a variant of the answer but the `Failure` the
+call returns, so no caller can take it for "no project here" without
+writing so. No remedy is guessed for it: the preconditions of the machine
+are its own to meet.
+
 The framework itself owns no precondition. The cost is a `--help` line for a
 task that will refuse where it is run. That is accepted in exchange for a
 command line whose shape does not depend on where it stands.
@@ -620,8 +642,9 @@ The steps, in order:
    type, `TaskKey`: the manifest writers take only a key that has been
    through it, so a writer that skips it does not compile. Then
    `cargo locate-project`, which writes nothing, says whether there is a
-   project here at all, and where there is none the refusal hands back the
-   command to run inside one.
+   project here at all, and where Cargo says there is none the refusal hands
+   back the command to run inside one. A `cargo` that cannot answer stops
+   the run with what it said.
 2. **Snapshot, then check.** From the first `cargo metadata` on, the run is
    one rollback. That call creates the workspace's `Cargo.lock` when there is
    none and rewrites a stale one, so the lockfile is recorded before it runs,
