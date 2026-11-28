@@ -309,6 +309,11 @@ A crate in a directory takes `--path`:
 cargo ritual import lint --path ../lint
 ```
 
+The dependency's path is Cargo's: the shortest relative path from the CLI
+crate to the task, whether you typed it relative or absolute. When the two
+share nothing below the filesystem root, that path would climb all the way to
+`/` and back down, so ritual writes the task's absolute path instead.
+
 `import` adds the dependency to the CLI crate, lists its key in `tasks`, and
 regenerates, so the task runs as soon as it finishes. It refuses a crate that
 is not a task, or a task built on another `rituals` than the project uses,

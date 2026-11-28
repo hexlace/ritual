@@ -651,7 +651,17 @@ The steps, in order:
    `rituals` it never hands over is refused too; nothing has been written
    by then, so that errs on the side of a command line that still builds.
    A crate that is not a task is refused.
-5. **The append.** The key joins `[package.metadata.ritual] tasks`.
+5. **The append.** The key joins `[package.metadata.ritual] tasks`. In the
+   same edit, a dependency `path` that climbs all the way to the filesystem
+   root is written as the absolute path it resolves to. Cargo writes the
+   shortest relative path from the CLI crate to the dependency, whatever
+   form `--path` was typed in, and when the two share nothing below the
+   root that is a run of `..`s up to `/` and the whole path back down,
+   which resolves but which nobody can review, and which spells out the
+   machine's layout in its count of `..`s. Whether it climbs is decided by
+   component, from the written path and the manifest's directory, and the
+   absolute path is the two joined and normalised, the directory Cargo
+   resolved. Every other path stays as Cargo wrote it.
 6. **Regenerate**, once the run has committed. If it fails, the failure says
    the task is imported and names the `regenerate` command that finishes it.
 

@@ -39,7 +39,9 @@ pub(crate) struct Import {
 
 impl Import {
     /// The steps, in order: `cargo add`, whether what it added is a task, and
-    /// the key joining the task list. Stops at the first failure.
+    /// the key joining the task list, with a dependency path that climbs to
+    /// the filesystem root written absolute in the same edit. Stops at the
+    /// first failure.
     ///
     /// Both files `cargo add` can change are recorded before it runs, and
     /// the task check and the append come after it, so a refusal at either
@@ -65,7 +67,13 @@ impl Import {
         metadata::fetch_recording(changes, &self.current_dir)?
             .ensure_dependency_is_a_task(&self.package, self.key.as_name())?;
 
+        // `cargo add --path` spells the shortest relative path from the CLI
+        // crate to the dependency, which climbs all the way to `/` when the
+        // two share nothing below it; that one is written absolute instead,
+        // in the same write as the task list, which this run's rollback
+        // already covers.
         let mut cli_manifest = Manifest::read(&self.cli_manifest_path)?;
+        cli_manifest.write_a_path_that_climbs_to_the_root_absolute(&self.key)?;
         cli_manifest.append_task(&self.key)?;
         cli_manifest.write(changes)?;
 
