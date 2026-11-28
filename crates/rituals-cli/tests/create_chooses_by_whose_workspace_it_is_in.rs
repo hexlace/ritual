@@ -168,15 +168,15 @@ fn in_a_plain_cargo_workspace_create_is_refused_naming_the_way_out_it_has() -> T
     })
 }
 
-/// A workspace root Cargo reads but ritual's TOML parser can't, written with
-/// a TOML 1.1 trailing comma in an inline table, is never taken for a root
-/// that declares no workspace: `create` stops, naming the manifest it could
-/// not parse, and writes nothing, where it once scaffolded a crate inside
-/// the workspace.
+/// A workspace root written with a TOML 1.1 trailing comma in an inline
+/// table is a workspace root like any other: `create` below it is refused
+/// and writes nothing. Ritual once read such a root as declaring no
+/// workspace, because its TOML parser couldn't parse it, and scaffolded a
+/// crate inside the workspace.
 #[test]
-fn below_a_root_ritual_cannot_parse_create_stops_and_writes_nothing() -> TestOutcome {
+fn below_a_toml_1_1_root_create_is_refused_and_writes_nothing() -> TestOutcome {
     in_checkout(|checkout| {
-        let working_dir = TempDir::new("create-below-an-unparsed-root")?;
+        let working_dir = TempDir::new("create-below-a-toml-1-1-root")?;
         let root = working_dir.path();
         write_text(
             &root.join("Cargo.toml"),
@@ -186,10 +186,10 @@ fn below_a_root_ritual_cannot_parse_create_stops_and_writes_nothing() -> TestOut
         a_plain_package(&root.join("member"))?;
         let work = root.join("work");
         std::fs::create_dir(&work)?;
-        // Cargo 1.95 reads the trailing comma, and 1.85, the version this
+        // Cargo 1.95 reads the trailing comma, and then the refusal is the
+        // one any declared workspace root gets. Cargo 1.85, the version this
         // crate's `rust-version` names, refuses the root itself, and then
-        // the refusal is in Cargo's words. Either way the
-        // root is never taken for one that declares no workspace.
+        // the refusal is in Cargo's words.
         let located = support::process::cargo_query(
             &work,
             &["locate-project", "--workspace", "--message-format", "plain"],
@@ -204,8 +204,8 @@ fn below_a_root_ritual_cannot_parse_create_stops_and_writes_nothing() -> TestOut
         outcome.expect_failure("`ritual create lint --path <checkout>`");
         let expected = if cargo_reads_the_root {
             format!(
-                "parsing {} failed",
-                root.canonicalize()?.join("Cargo.toml").display()
+                "is inside the Cargo workspace rooted at {}",
+                root.canonicalize()?.display()
             )
         } else {
             "cargo cannot resolve a workspace for that directory".to_string()
@@ -217,7 +217,7 @@ fn below_a_root_ritual_cannot_parse_create_stops_and_writes_nothing() -> TestOut
             outcome.stderr
         );
         assert_trees_identical(
-            "a `create` that couldn't read the root must write nothing",
+            "a refused `create` must write nothing",
             &before,
             &snapshot_tree(root)?,
         );

@@ -551,7 +551,7 @@ enum Leftover {
     /// table has no header for anything to follow.
     Nothing,
     /// The text, to go in front of whatever follows this document position.
-    After(String, usize),
+    After(String, isize),
 }
 
 /// Removes `key` from `table`, moving the own-line text above it onto the
@@ -648,7 +648,7 @@ fn lines_of(prefix: &str) -> String {
 
 /// Sets `next` to the smallest position of a table written under its own
 /// header, at any depth of `table`, that comes after `after`.
-fn next_header(table: &Table, after: usize, next: &mut Option<usize>) {
+fn next_header(table: &Table, after: isize, next: &mut Option<isize>) {
     for (_, item) in table {
         let tables: Vec<&Table> = match item {
             Item::Table(written) => vec![written],
@@ -668,7 +668,7 @@ fn next_header(table: &Table, after: usize, next: &mut Option<usize>) {
 
 /// Puts `text` in front of the header of the table at `position`, at any
 /// depth of `table`, and reports whether it found one.
-fn prepend_to_header(table: &mut Table, position: usize, text: &str) -> bool {
+fn prepend_to_header(table: &mut Table, position: isize, text: &str) -> bool {
     for (_, item) in table.iter_mut() {
         let tables: Vec<&mut Table> = match item {
             Item::Table(written) => vec![written],
