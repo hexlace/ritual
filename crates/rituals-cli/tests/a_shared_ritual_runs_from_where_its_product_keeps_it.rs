@@ -2,7 +2,9 @@
 //! repository whose product is task crates keeps each where its own layout
 //! puts it, here `lints/greet`, and runs it on itself the way any other
 //! project would: `import --path lints/greet`. Nothing moves it into
-//! `.rituals/`, and the commands that touch a task handle it in place.
+//! `.rituals/`, and `import`, the command it adds and `regenerate` all read it
+//! in place. `remove` leaving its directory comes with 0.3 (#61), so it isn't
+//! told here.
 //!
 //! `greet` has no `publish` key, so Cargo reads it as shared: the case
 //! "Where rituals live" in the readme leaves to the product's layout.
@@ -10,14 +12,13 @@
 mod support;
 
 use support::task_sources::{task_output, write_path_task};
-use support::{Project, TempDir, TestOutcome, git, in_checkout, manifest};
+use support::{Project, TempDir, TestOutcome, in_checkout, manifest};
 
 const CRATE: &str = "greet";
 const VERSION: &str = "0.1.0";
 
 #[test]
-fn a_shared_ritual_outside_dot_rituals_imports_runs_regenerates_and_is_removed_in_place()
--> TestOutcome {
+fn a_shared_ritual_outside_dot_rituals_imports_runs_and_regenerates_in_place() -> TestOutcome {
     in_checkout(|checkout| {
         let working_dir = TempDir::new("shared-ritual-in-place")?;
         let project = Project::scaffold(checkout, working_dir.path(), "demo", &[])?;
@@ -65,20 +66,6 @@ fn a_shared_ritual_outside_dot_rituals_imports_runs_regenerates_and_is_removed_i
             regenerated.stdout
         );
 
-        // A repository that ships rituals keeps them in git, as `remove`
-        // needs before it touches anything.
-        git::init_and_commit_everything(project.root())?;
-        project
-            .run_cli(&["remove", CRATE])?
-            .expect_success("`remove greet`, a shared ritual outside .rituals/");
-        assert!(
-            !manifest::tasks(&project.cli_manifest()?)?.contains(&CRATE.to_string()),
-            "expected `greet` gone from the project's tasks"
-        );
-        assert!(
-            task_dir.join("Cargo.toml").exists(),
-            "removing the import must leave the product's own crate in lints/greet"
-        );
         Ok(())
     })
 }

@@ -275,11 +275,12 @@ accident; remove the key when you want to share one.
 A shared ritual may live anywhere. A repository whose product is task crates
 keeps each where its own layout puts it, `lints/greet` say, and runs it on
 itself the way any other project would: `cargo ritual import greet --path
-lints/greet`. `regenerate` reads it there, and `remove` takes the import out
-and leaves its directory where it is, since the crate is the repository's
-product and not one of its rituals. A private ritual belongs in `.rituals/`.
-ritual 0.2 doesn't check that, and 0.3 will
-([#61](https://github.com/hexlace/ritual/issues/61)).
+lints/greet`, and `regenerate` reads it there. In 0.2, `remove` deletes the
+crate's directory along with the import, as it does any ritual's, so in a
+repository like that, take the import out by hand, or let git give the
+directory back. From 0.3, `remove` leaves a shared ritual's directory where it
+is. A private ritual belongs in `.rituals/`: 0.2 doesn't check that, and 0.3
+will ([#61](https://github.com/hexlace/ritual/issues/61)).
 
 One Cargo rule to know when you group rituals. A `.rituals/*` glob in
 `[workspace] members` also matches a grouping directory that has no manifest
