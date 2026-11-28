@@ -15,6 +15,7 @@
 use std::path::Path;
 
 use rituals::{Failure, Name, Outcome, report};
+use rituals_compose::header::Header;
 use rituals_compose::rollback::{self, Wording};
 use rituals_compose::shell;
 use rituals_compose::source::{Source, SourceArguments, ensure_a_ritual_checkout};
@@ -96,7 +97,9 @@ fn next_step(name: &Name, crate_dir: &Path) -> String {
 /// [`scaffold`] holds removes `target_dir` wholesale on one, rather than this
 /// function trying to undo file by file.
 fn write_crate(target_dir: &Path, name: &Name, source: &Source, audience: Audience) -> Outcome {
-    for file in crate_files::write(target_dir, name, source, audience)? {
+    // A crate made outside any project has no workspace manifest to name a
+    // header in, so its `src/lib.rs` opens with none.
+    for file in crate_files::write(target_dir, name, source, audience, &Header::none())? {
         report(format!("created {name}/{file}"));
     }
     Ok(())

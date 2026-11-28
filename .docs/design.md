@@ -93,8 +93,11 @@ string cannot reach a path join.
 
 ## Two-sided metadata
 
-Ritual's own data lives in `[package.metadata.ritual]`, Cargo's sanctioned
-place for tool metadata, and it has two sides:
+Ritual's own data lives in Cargo's sanctioned places for tool metadata. What
+the whole project asks for, the header every file ritual writes opens with,
+is in the workspace manifest's `[workspace.metadata.ritual]`, under
+[Composition by generation](#composition-by-generation). What a crate says
+about tasks is in its own `[package.metadata.ritual]`, and it has two sides:
 
 - **Export.** A crate that is a task says so in its own manifest:
   `task = true`.
@@ -141,6 +144,53 @@ so running it twice leaves the file untouched rather than merely identical.
 holds every crate root to `#![forbid(unsafe_code)]`, which Cargo cannot do
 through inherited lints, cannot add the line to a file that is never edited
 by hand, so the renderer writes it, after the module doc.
+
+**A project names the lines its files open with, once.** A file that is never
+edited by hand can't be given what a project asks every source file to start
+with, such as a license notice, so ritual writes it: the lines the workspace
+manifest names in `[workspace.metadata.ritual] header`, as comments, before the
+banner. The header belongs to the workspace, not to the CLI crate, because it
+is the project's rule for every file, and ritual writes it into each Rust file
+it writes in the project, a task's `src/lib.rs` at `create` as well as the
+generated file. `cargo metadata` reports the table as the document's
+`metadata`, so every command reads it from the one document it already fetches,
+through the one path `create`, `import`, `remove` and `regenerate` share, and no
+command writes a file without it.
+
+The header is one string, not a list of lines, so a project pastes in the
+notice it already has, and it reads in the manifest the way it will read in
+the file. Its lines are `str::lines` of the string: TOML drops the line break
+straight after an opening `"""`, and `lines` ends the last line at the break
+before the closing `"""`, so a notice written between them is exactly its own
+lines. A literal string, between `'''`, takes a notice that holds a backslash,
+which `"""` would read as an escape.
+
+`lines` is also what keeps the bytes ritual writes the same on every machine.
+TOML lets a parser normalize a multi-line string's line breaks however suits
+its platform, and Cargo's keeps a manifest's `\r\n` as it is. `lines` splits
+`\r\n` and `\n` alike, so neither the parser's choice nor how the manifest
+was saved can change a line, and the generated file is byte for byte the same
+from either.
+
+Each line is kept as text, without a marker. The marker is the writer's: a
+Rust file gets `// ` and the text, or `//` alone for a blank line, one that is
+empty or only whitespace, and a writer of another kind of file puts its own
+marker in front of the same lines, so the stored header assumes no language. A line is refused when a
+comment can't carry it as written: one holding a character other than a line
+feed that Unicode treats as a mandatory line break, U+000B (vertical tab),
+U+000C (form feed), U+000D (carriage return, outside a `\r\n`), U+0085 (next
+line), U+2028 (line separator) or U+2029 (paragraph separator), which an
+editor may show as the end of a line while rustc reads the rest as comment,
+so the rest would look like code; and one with a bidirectional
+control character, U+202A to U+202E or U+2066 to U+2069, which rustc's
+`text_direction_codepoint_in_comment` lint, denied by default, refuses in a
+comment, so the file would not compile. A header starts and ends with a line
+of text, since ritual writes the blank line after it, and a blank line at
+either end would only ever be a slip. An empty string is refused too: a
+project with no header leaves `header` out, so there is one way to say it,
+and a `header` that isn't a string is refused with the shape it takes. Each
+refusal quotes what is wrong and names the manifest, and comes before
+anything is written.
 
 A hand edit that puts a duplicate or unusable name into the generated file
 does not stop the command line from starting. That mount is dropped with a
@@ -458,10 +508,14 @@ found it. When the CLI crate is the workspace root, the workspace's manifest
 and the CLI crate's are one file, so they are read as one document, edited
 together and written once.
 
+The new crate's `src/lib.rs` opens with the workspace's header, when the
+workspace names one.
+
 **Where a crate stands alone,** `create <name>` writes a crate of its own in
 the current directory, which depends on `rituals` from wherever `--path`, `--git`
 or crates.io says, and ends with the `import` command to run in a project.
-It takes a bare name there. A path is refused: with no `.rituals/` to place it
+It takes a bare name there. It has no workspace to take a header from, so its
+`src/lib.rs` opens with none. A path is refused: with no `.rituals/` to place it
 in, the crate goes in the current directory.
 
 **A path inside a project.** A bare name goes in `.rituals/<name>` from

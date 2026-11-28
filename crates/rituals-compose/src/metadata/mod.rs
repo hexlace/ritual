@@ -24,6 +24,7 @@ use rituals::{Failure, Name, Outcome};
 
 use crate::cargo;
 use crate::generated_file::Entry;
+use crate::header::{self, Header};
 use crate::rollback::Changes;
 use crate::workspace::{self, Located, locate_project};
 
@@ -664,6 +665,33 @@ impl Metadata {
         self.packages.iter().any(|candidate| {
             self.workspace_members.contains(&candidate.id) && candidate.name == package_name
         })
+    }
+
+    /// The lines every file ritual writes in this workspace opens with: the
+    /// workspace manifest's `[workspace.metadata.ritual] header`, or
+    /// [`Header::none`] when it names none.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`Failure`] naming the workspace manifest when `header` is
+    /// not one string, or quoting what [`Header::new`] refuses in it.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::path::Path;
+    ///
+    /// use rituals_compose::metadata;
+    ///
+    /// // `header` reads a document `fetch` already produced from a real
+    /// // `cargo metadata` call, so this example stays `no_run`.
+    /// let document = metadata::fetch(Path::new("."))?;
+    /// let header = document.header()?;
+    /// println!("{} lines open every file ritual writes", header.lines().len());
+    /// # Ok::<(), rituals::Failure>(())
+    /// ```
+    pub fn header(&self) -> Result<Header, Failure> {
+        header::read(&self.tools, &self.workspace_root.join("Cargo.toml"))
     }
 }
 

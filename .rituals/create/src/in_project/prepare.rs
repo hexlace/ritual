@@ -83,8 +83,10 @@ pub(crate) struct Request<'a> {
 ///    directory actually in the way is never masked by an unrelated entry
 ///    elsewhere in the list; both are pure reads.
 /// 5. That the project's existing task list resolves, since `create` ends
-///    by regenerating, and that the workspace manifest can take the new
-///    member.
+///    by regenerating, that the header the workspace manifest names is one
+///    ritual can write, since the new crate's `src/lib.rs` and the
+///    regenerated file both open with it, and that the workspace manifest
+///    can take the new member.
 pub(crate) fn prepare(changes: &mut Changes, request: Request<'_>) -> Result<Scaffolding, Failure> {
     let package = request.command_line.identity().package_name();
     let document = metadata::fetch_in_its_own_project(
@@ -112,6 +114,9 @@ pub(crate) fn prepare(changes: &mut Changes, request: Request<'_>) -> Result<Sca
     // fetched above — no second `cargo metadata` call. Its refusal is
     // returned as-is: it already says what is wrong and what to do.
     document.resolve_task_list(package)?;
+    // Read before anything is written, so a header ritual can't write is
+    // refused with the project as it was.
+    let header = document.header()?;
 
     let manifests = Manifests::read(&ManifestPaths::of(&project))?;
     refusals::ensure_workspace_can_take_the_import(manifests.workspace())?;
@@ -123,6 +128,7 @@ pub(crate) fn prepare(changes: &mut Changes, request: Request<'_>) -> Result<Sca
         manifests,
         dependency_path,
         workspace_root: project.workspace_root().to_path_buf(),
+        header,
     })
 }
 
