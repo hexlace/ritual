@@ -65,6 +65,7 @@ pub struct TaskImport<'a> {
     dependency: Option<DependencyLine<'a>>,
     directory: Option<&'a Path>,
     is_workspace_member: bool,
+    is_shared: bool,
     other_dependents: Vec<&'a str>,
     members_inside: Vec<&'a str>,
 }
@@ -87,6 +88,7 @@ impl<'a> TaskImport<'a> {
             dependency,
             directory: None,
             is_workspace_member: false,
+            is_shared: false,
             other_dependents: Vec::new(),
             members_inside: Vec::new(),
         }
@@ -139,6 +141,19 @@ impl<'a> TaskImport<'a> {
     #[must_use]
     pub const fn is_workspace_member(&self) -> bool {
         self.is_workspace_member
+    }
+
+    /// Whether the imported package is shared with other projects, rather
+    /// than private to this one: whether Cargo would publish it anywhere.
+    ///
+    /// Answered by Cargo's own reading of the package's `publish` key, so
+    /// `publish.workspace = true` counts as whatever the workspace says. Only
+    /// `publish = false` is private; a package with no `publish` key, with
+    /// `publish = true`, or with a list of registries is shared. `false` for a
+    /// key that resolves to no package, which has nothing to share.
+    #[must_use]
+    pub const fn is_shared(&self) -> bool {
+        self.is_shared
     }
 
     /// The packages, by name, that rely on the imported package in some way
@@ -231,6 +246,7 @@ fn import_under<'a>(
         dependency: line,
         directory,
         is_workspace_member: metadata.workspace_members.contains(&resolved.id),
+        is_shared: is_shared(resolved),
         other_dependents: other_dependents(metadata, cli_package, key, resolved, directory),
         members_inside: directory
             .map(|directory| members_inside(metadata, resolved, directory))
@@ -300,6 +316,15 @@ fn ensure_manifest_is_in(key: &str, resolved: &Package, directory: &Path) -> Res
         resolved.manifest_path.display(),
         directory.display()
     )))
+}
+
+/// Whether `package` is shared: Cargo reads its `publish` as anything but
+/// `false`, which `cargo metadata` reports as an empty list of registries.
+fn is_shared(package: &Package) -> bool {
+    package
+        .publish
+        .as_ref()
+        .is_none_or(|registries| !registries.is_empty())
 }
 
 /// Every package, by name, that relies on `resolved` in a way that is not
@@ -466,6 +491,52 @@ mod tests {
         assert!(task_true.is_workspace_member());
         assert!(task_true.other_dependents().is_empty());
         assert!(task_true.members_inside().is_empty());
+        Ok(())
+    }
+
+    /// Sets the `publish` Cargo reported for the package with id `id`.
+    fn set_publish(metadata: &mut Metadata, id: &str, publish: Option<&[&str]>) {
+        metadata
+            .packages
+            .iter_mut()
+            .find(|package| package.id == id)
+            .expect("the fixture has the package")
+            .publish = publish.map(|registries| {
+            registries
+                .iter()
+                .map(|registry| (*registry).to_string())
+                .collect()
+        });
+    }
+
+    /// The fixture was captured from crates with no `publish` key, which
+    /// Cargo reports as `null` and which is shared. `publish = false` is
+    /// reported as no registries at all, and is the one private answer; a
+    /// list of registries is shared too.
+    #[test]
+    fn an_import_is_shared_unless_cargo_reports_no_registries() -> TestOutcome {
+        let mut metadata = parse(DEMO_WORKSPACE.as_bytes())?;
+        assert!(read(&metadata, "demo-ritual")?[0].is_shared());
+
+        set_publish(&mut metadata, TASK_TRUE_ID, Some(&[]));
+        let imports = read(&metadata, "demo-ritual")?;
+        assert!(!imports[0].is_shared());
+        assert!(
+            imports[1].is_shared(),
+            "publish is read from each key's own package"
+        );
+
+        set_publish(&mut metadata, TASK_TRUE_ID, Some(&["a-registry"]));
+        assert!(read(&metadata, "demo-ritual")?[0].is_shared());
+        Ok(())
+    }
+
+    #[test]
+    fn a_key_with_no_package_is_not_shared() -> TestOutcome {
+        let mut metadata = parse(DEMO_WORKSPACE.as_bytes())?;
+        list_tasks(&mut metadata, &["nothing"]);
+
+        assert!(!read(&metadata, "demo-ritual")?[0].is_shared());
         Ok(())
     }
 

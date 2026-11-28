@@ -258,6 +258,7 @@ mod tests {
             version: "0.1.0".to_string(),
             source: None,
             manifest_path: PathBuf::from("/workspace/ritual/Cargo.toml"),
+            publish: None,
             targets: Vec::new(),
             dependencies: dependency_names
                 .iter()

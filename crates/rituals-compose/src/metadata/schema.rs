@@ -79,6 +79,12 @@ pub(crate) struct Package {
     /// path on disk.
     pub(crate) source: Option<String>,
     pub(crate) manifest_path: PathBuf,
+    /// The registries the package may be published to, as Cargo resolves
+    /// its `publish` key: `null` when the key is absent or `true`, `[]` for
+    /// `publish = false`, the list itself otherwise. `publish.workspace =
+    /// true` arrives already resolved to the workspace's value, so reading it
+    /// here asks Cargo, never the manifest's text.
+    pub(crate) publish: Option<Vec<String>>,
     pub(crate) targets: Vec<Target>,
     /// Every dependency the manifest declares, of every kind, on every
     /// target, optional or not, whatever the features. Read by `create`, to

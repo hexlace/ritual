@@ -548,6 +548,37 @@ impl Metadata {
             .collect()
     }
 
+    /// Reports whether a workspace member's manifest is in `directory`, by
+    /// Cargo's own count of members: an entry in `[workspace] members`, a
+    /// glob that matches it, and a path dependency of another member inside
+    /// the workspace root each make one.
+    ///
+    /// Both paths are compared once `.` and `..` are resolved as text, the
+    /// way Cargo spells every path it reports.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::path::Path;
+    ///
+    /// use rituals_compose::metadata;
+    ///
+    /// // Reads a document `fetch` already produced from a real
+    /// // `cargo metadata` call, so this example stays `no_run`.
+    /// let document = metadata::fetch(Path::new("."))?;
+    /// if !document.has_member_in(Path::new("/project/lints/greet")) {
+    ///     println!("lints/greet builds only once something makes it a member");
+    /// }
+    /// # Ok::<(), rituals::Failure>(())
+    /// ```
+    #[must_use]
+    pub fn has_member_in(&self, directory: &Path) -> bool {
+        let directory = crate::paths::normalize(directory);
+        self.member_directories()
+            .into_iter()
+            .any(|member| crate::paths::normalize(member) == directory)
+    }
+
     /// Returns every member of this workspace, each as a package a task can
     /// ask about, in the order the document lists its packages.
     ///
@@ -1089,6 +1120,32 @@ mod tests {
         );
         assert_ne!(task_true_outside, DEMO_WORKSPACE);
         assert!(!directories_of(&task_true_outside)?.contains(&member("task-true")));
+        Ok(())
+    }
+
+    /// A member's directory is found however `.` and `..` spell it; a
+    /// directory that only shares a name prefix with a member, the
+    /// workspace's root, and a member the document no longer counts are
+    /// not members.
+    #[test]
+    fn has_member_in_answers_for_a_members_directory_and_no_other() -> TestOutcome {
+        let document = parse(DEMO_WORKSPACE.as_bytes())?;
+        assert!(document.has_member_in(Path::new("/scrubbed/checkout/task-true")));
+        assert!(document.has_member_in(Path::new("/scrubbed/checkout/./cli/../task-true")));
+        assert!(!document.has_member_in(Path::new("/scrubbed/checkout/task")));
+        assert!(!document.has_member_in(Path::new("/scrubbed/checkout")));
+        assert!(!document.has_member_in(Path::new("/scrubbed/checkout/task-true/src")));
+
+        let task_true_outside = DEMO_WORKSPACE.replacen(
+            "task-null#0.1.0\",\n    \"path+file:///scrubbed/checkout/task-true#0.1.0\",",
+            "task-null#0.1.0\",",
+            1,
+        );
+        assert_ne!(task_true_outside, DEMO_WORKSPACE);
+        assert!(
+            !parse(task_true_outside.as_bytes())?
+                .has_member_in(Path::new("/scrubbed/checkout/task-true"))
+        );
         Ok(())
     }
 
