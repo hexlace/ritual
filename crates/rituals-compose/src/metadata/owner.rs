@@ -9,7 +9,7 @@ use serde::Deserialize;
 use super::SUPPORTED_FORMAT_VERSION;
 use crate::cargo;
 use crate::manifest;
-use crate::workspace::{Located, locate_project};
+use crate::workspace::{self, Located};
 
 /// Which command line, if any, owns the Cargo workspace a directory is in.
 ///
@@ -24,9 +24,11 @@ pub enum Owner {
     /// other than the asking command line declares a `tasks` list: this is
     /// another composed command line's project.
     AnotherCommandLine,
-    /// No command line owns it: Cargo finds no workspace here, or one with
-    /// no member that declares a `tasks` list, or a single package that
-    /// declares no `[workspace]` table at all.
+    /// No command line owns it: Cargo says there is no manifest here, or
+    /// finds one it cannot place in a workspace, or a workspace with no
+    /// member that declares a `tasks` list, or a single package that
+    /// declares no `[workspace]` table at all. Never a `cargo` that could
+    /// not answer, which is a failure of its own.
     NoCommandLine,
 }
 
@@ -58,9 +60,11 @@ struct MemberPackage {
 ///
 /// # Errors
 ///
-/// Returns a [`Failure`] saying so when `cargo` cannot be run, and one with
-/// Cargo's own words when it places `current_dir` in a workspace but cannot
-/// read that workspace's members.
+/// Returns a [`Failure`] with what `cargo` printed, in its own words, when it
+/// could not answer where `current_dir` is: a `cargo` that cannot run is
+/// never taken for [`Owner::NoCommandLine`]. Returns one with Cargo's own
+/// words when it places `current_dir` in a workspace but cannot read that
+/// workspace's members.
 ///
 /// # Examples
 ///
@@ -79,15 +83,21 @@ struct MemberPackage {
 /// # Ok::<(), rituals::Failure>(())
 /// ```
 pub fn whose_workspace(current_dir: &Path, package_name: &str) -> Result<Owner, Failure> {
-    let root_manifest = match locate_project(current_dir, true)? {
-        Located::Found(root_manifest) => root_manifest,
-        Located::NotFound(_no_workspace) => return Ok(Owner::NoCommandLine),
+    let root_manifest = match workspace::locate(current_dir)? {
+        Located::Root(root_manifest) => root_manifest,
+        // No command line owns a workspace Cargo finds no manifest for, or
+        // one it cannot place: `create` then asks
+        // `workspace::ensure_the_directory_stands_alone`, which allows the
+        // first and refuses the second in Cargo's own words.
+        Located::NoManifest(_cargo_words) | Located::Unplaced(_cargo_words) => {
+            return Ok(Owner::NoCommandLine);
+        }
     };
     let members = fetch_members(current_dir)?;
     Ok(owner(
         &members,
         package_name,
-        manifest::declares_a_workspace(&root_manifest),
+        manifest::declares_a_workspace(&root_manifest)?,
     ))
 }
 

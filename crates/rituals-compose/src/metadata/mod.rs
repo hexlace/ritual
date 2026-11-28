@@ -26,7 +26,7 @@ use crate::cargo;
 use crate::generated_file::Entry;
 use crate::header::{self, Header};
 use crate::rollback::Changes;
-use crate::workspace::{self, Located, locate_project};
+use crate::workspace::{self, Located};
 
 pub use owner::{Owner, whose_workspace};
 pub use schema::Metadata;
@@ -160,8 +160,8 @@ pub fn fetch_recording(changes: &mut Changes, directory: &Path) -> Result<Metada
 /// what to do. It is asked with `cargo locate-project`, which writes
 /// nothing, so a task asks it before its run begins, when no command has
 /// run and nothing has been recorded. A manifest Cargo finds but cannot
-/// place in a workspace keeps Cargo's own words, which say what is wrong with
-/// it.
+/// place in a workspace passes here, and the first call that needs the
+/// workspace fails in Cargo's own words, which say what is wrong with it.
 ///
 /// `command` and `arguments` are what the person typed after the binary's
 /// name, such as `import` and `greeter`; the refusal hands them back as the
@@ -170,9 +170,10 @@ pub fn fetch_recording(changes: &mut Changes, directory: &Path) -> Result<Metada
 ///
 /// # Errors
 ///
-/// Returns a [`Failure`] that names the command to run instead when there is
-/// no Cargo manifest at or above `current_dir`, and one saying so when
-/// `cargo` cannot be run at all.
+/// Returns a [`Failure`] that names the command to run instead when Cargo
+/// says there is no manifest at or above `current_dir`, and one with what
+/// `cargo` printed, in its own words, when it could not answer: a `cargo`
+/// that cannot run is never taken to mean there is no project here.
 ///
 /// # Examples
 ///
@@ -187,9 +188,9 @@ pub fn fetch_recording(changes: &mut Changes, directory: &Path) -> Result<Metada
 /// # Ok::<(), rituals::Failure>(())
 /// ```
 pub fn ensure_inside_a_project(current_dir: &Path, command: &str, arguments: &str) -> Outcome {
-    match locate_project(current_dir, false)? {
-        Located::NotFound(_no_manifest) => Err(outside_its_project_refusal(command, arguments)),
-        Located::Found(_manifest) => Ok(()),
+    match workspace::locate(current_dir)? {
+        Located::NoManifest(_cargo_words) => Err(outside_its_project_refusal(command, arguments)),
+        Located::Root(_) | Located::Unplaced(_) => Ok(()),
     }
 }
 

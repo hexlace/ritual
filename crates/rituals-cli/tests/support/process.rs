@@ -104,7 +104,7 @@ impl RunOutput {
 
 /// Runs `command` to completion, with nothing on its stdin, and collects
 /// what it reported.
-fn run_to_completion(command: &mut Command, description: &str) -> Outcome<RunOutput> {
+pub(crate) fn run_to_completion(command: &mut Command, description: &str) -> Outcome<RunOutput> {
     let output = command
         .stdin(Stdio::null())
         .output()
@@ -224,8 +224,9 @@ pub(crate) fn run_binary(
 }
 
 /// `binary` with `arguments` in `current_dir`, building into its own
-/// `target/` and with `git` isolated from the machine.
-fn isolated_binary(binary: &Path, current_dir: &Path, arguments: &[&str]) -> Command {
+/// `target/` and with `git` isolated from the machine: what [`run_binary`]
+/// runs, for a helper that sets more of its environment first.
+pub(crate) fn isolated_binary(binary: &Path, current_dir: &Path, arguments: &[&str]) -> Command {
     let mut command = Command::new(binary);
     command.args(arguments).current_dir(current_dir);
     in_own_target_dir(&mut command, &current_dir.join("target"));

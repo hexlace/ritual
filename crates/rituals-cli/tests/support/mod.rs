@@ -45,6 +45,7 @@
     reason = "pub(crate) is required by unreachable_pub; see the note above"
 )]
 
+pub(crate) mod cargo_that_cannot_run;
 pub(crate) mod checkout;
 pub(crate) mod crates;
 pub(crate) mod created;
@@ -75,6 +76,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
     reason = "each test binary uses a different part of this shared module"
 )]
 pub(crate) use self::{
+    cargo_that_cannot_run::CargoThatCannotRun,
     checkout::{Checkout, in_checkout},
     crates::Child,
     process::{RunOutput, cargo, run_binary, run_ritual},
