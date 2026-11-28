@@ -163,6 +163,50 @@ hand.
 The file forbids `unsafe` code, since it holds none, so a project that checks
 every crate root for `#![forbid(unsafe_code)]` finds it there too.
 
+### A header for every file ritual writes
+
+A project whose source files must all open the same way, such as with a
+license notice, names those lines once in its workspace manifest, as one
+string, so the notice it already has can be pasted in as it is:
+
+```toml
+[workspace.metadata.ritual]
+header = """
+SPDX-License-Identifier: MIT
+
+Copyright the demo authors.
+"""
+```
+
+The header's lines are the string's lines, without a comment marker. TOML
+drops the line break straight after the opening `"""`, and the one before the
+closing `"""` ends the last line, so this header is three lines, the middle one
+blank. Every Rust file ritual writes in the project opens with them as `//`
+comments, a blank line, empty or only whitespace, as `//` alone, then a
+blank line: the generated `src/main.rs`, each time `create`, `import`,
+`remove` or `regenerate` writes it, and a task's `src/lib.rs` when `create`
+scaffolds it there. A crate `ritual create` makes outside any project has no
+workspace to take a header from, and gets none.
+
+A `"""` string reads a backslash as the start of an escape, so write a notice
+that holds one as a literal string, between `'''` and `'''`, which takes every
+character as it stands.
+
+Before anything is written, ritual refuses a header it can't write, quoting
+what is wrong and naming the manifest:
+
+- a line holding a line break other than the line feed that ends it: U+000B
+  (vertical tab), U+000C (form feed), U+000D (carriage return, outside a
+  `\r\n`), U+0085 (next line), U+2028 (line separator) or U+2029 (paragraph
+  separator). An editor may show each as the end of a line while rustc reads
+  the rest as comment, so the rest would look like code;
+- a line with a bidirectional control character in it, U+202A to U+202E or
+  U+2066 to U+2069, which rustc refuses in a comment;
+- a blank first or last line, empty or only whitespace, since ritual writes
+  the blank line after the header itself;
+- an empty header, `""`: leave `header` out for none;
+- a `header` that isn't one string, such as a list of lines.
+
 ### Bundles
 
 A bundle groups named child tasks under one command, built with

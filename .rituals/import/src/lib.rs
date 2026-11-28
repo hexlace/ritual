@@ -83,10 +83,12 @@ fn run(command_line: &CommandLine, arguments: &ImportArguments) -> Outcome {
 /// 2. That the key is not the bin's own name, which the check after it
 ///    deliberately lets through (see [`refusals`]), and then that it is not
 ///    already a top-level command.
-/// 3. That the key is not already spoken for in the project's manifest, and
-///    that the task list it has resolves. The import ends by regenerating, so
-///    a list that is already broken is refused now, while nothing has been
-///    written.
+/// 3. That the key is not already spoken for in the project's manifest, that
+///    the task list it has resolves, and that the header the workspace
+///    manifest names is one ritual can write. The import ends by
+///    regenerating, so a list that is already broken, or a header the
+///    regenerated file can't open with, is refused now, while nothing has
+///    been written.
 fn prepare(
     command_line: &CommandLine,
     arguments: &ImportArguments,
@@ -117,6 +119,10 @@ fn prepare(
         },
     )?;
     document.resolve_task_list(package)?;
+    // The header the regenerate at the end writes, read before anything is
+    // written, so one ritual can't write is refused with the project as it
+    // was rather than once the import is in.
+    document.header()?;
 
     Ok(Import {
         package: package.to_string(),

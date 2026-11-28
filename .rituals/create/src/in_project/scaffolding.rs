@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use rituals::{CommandLine, Failure};
 use rituals_compose::generated_file::{self, TaskKey};
+use rituals_compose::header::Header;
 use rituals_compose::layout::TaskPlace;
 use rituals_compose::manifest::Manifests;
 use rituals_compose::rollback::Changes;
@@ -33,6 +34,9 @@ pub(crate) struct Scaffolding {
     pub(crate) manifests: Manifests,
     pub(crate) dependency_path: String,
     pub(crate) workspace_root: PathBuf,
+    /// The lines the workspace manifest names for every file ritual writes,
+    /// which open the task crate's `src/lib.rs`.
+    pub(crate) header: Header,
 }
 
 impl Scaffolding {
@@ -82,6 +86,7 @@ impl Scaffolding {
             self.name.as_name(),
             &Source::Inherited,
             self.audience,
+            &self.header,
         )?;
         let directory = self.place.from_the_root();
         Ok(written
@@ -130,6 +135,7 @@ mod tests {
 
     use rituals::{Failure, Name};
     use rituals_compose::generated_file::TaskKey;
+    use rituals_compose::header::Header;
     use rituals_compose::layout;
     use rituals_compose::manifest::{self, ManifestPaths, Manifests};
     use rituals_compose::rollback::{self, Changes, Wording};
@@ -204,6 +210,7 @@ mod tests {
                 audience,
                 manifests: Manifests::read(&self.paths)?,
                 workspace_root: self.workspace_root.clone(),
+                header: Header::none(),
             })
         }
 

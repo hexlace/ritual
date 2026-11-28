@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 
 use rituals::Name;
 
+use crate::header::Header;
 use crate::source::{Source, escape_toml_string};
 
 /// Who a scaffolded task crate is for.
@@ -101,21 +102,29 @@ fn render_rituals_dependency(source: &Source) -> String {
 /// Renders a task crate's `src/lib.rs` — the whole of a freshly scaffolded
 /// task, before its author adds a first argument or a real body.
 ///
+/// `header` is the lines the project's workspace manifest names in
+/// `[workspace.metadata.ritual] header`, which open the file as Rust line
+/// comments before its module doc, then a blank line. A crate made outside
+/// any project has no workspace to name them, and is given
+/// [`Header::none`].
+///
 /// # Examples
 ///
 /// ```
 /// use rituals::Name;
+/// use rituals_compose::header::Header;
 /// use rituals_compose::task_crate;
 ///
 /// let name = Name::new("greet")?;
-/// let lib = task_crate::lib(&name);
+/// let lib = task_crate::lib(&name, &Header::none());
 /// assert!(lib.contains("pub fn task() -> Task"));
 /// # Ok::<(), rituals::InvalidName>(())
 /// ```
 #[must_use]
-pub fn lib(name: &Name) -> String {
+pub fn lib(name: &Name, header: &Header) -> String {
     let mut output = String::new();
 
+    header.push_rust_comments_onto(&mut output);
     let _ = writeln!(output, "//! The `{name}` task.");
     output.push('\n');
     output.push_str("use rituals::{Outcome, Task, clap, report};\n");
@@ -151,6 +160,7 @@ mod tests {
     use rituals::Name;
 
     use super::{Audience, lib, manifest, render_rituals_dependency};
+    use crate::header::Header;
     use crate::source::Source;
 
     #[test]
@@ -159,7 +169,7 @@ mod tests {
         let manifest = manifest(&name, &Source::Inherited, Audience::Private);
         assert!(!manifest.contains('*'));
 
-        let lib = lib(&name);
+        let lib = lib(&name, &Header::none());
         assert!(!lib.contains('*'));
     }
 
@@ -274,7 +284,7 @@ mod tests {
     #[test]
     fn lib_reports_the_task_name_in_three_places() {
         let name = Name::new("greet").expect("greet is a valid name");
-        let rendered = lib(&name);
+        let rendered = lib(&name, &Header::none());
         assert_eq!(
             rendered,
             "//! The `greet` task.\n\

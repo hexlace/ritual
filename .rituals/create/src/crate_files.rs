@@ -17,6 +17,7 @@
 use std::path::Path;
 
 use rituals::{Failure, Name};
+use rituals_compose::header::Header;
 use rituals_compose::source::Source;
 use rituals_compose::task_crate::{self, Audience};
 
@@ -28,8 +29,8 @@ const LIBRARY_FILE: &str = "src/lib.rs";
 
 /// Writes `Cargo.toml` and `src/lib.rs` into `directory` for the task crate
 /// `name`, taking `rituals` from `source` and saying who the ritual is for
-/// through `audience`, and returns the two files in the order written, each
-/// relative to `directory`.
+/// through `audience`, with `src/lib.rs` opening with `header`, and returns the
+/// two files in the order written, each relative to `directory`.
 ///
 /// `directory` may or may not exist yet; `src/` is created inside it. Stops
 /// at the first failure and leaves what was written, because the caller's
@@ -45,6 +46,7 @@ pub(crate) fn write(
     name: &Name,
     source: &Source,
     audience: Audience,
+    header: &Header,
 ) -> Result<[&'static str; 2], Failure> {
     let source_directory = directory.join("src");
     std::fs::create_dir_all(&source_directory).map_err(|error| {
@@ -59,7 +61,7 @@ pub(crate) fn write(
     )?;
 
     let library_path = directory.join(LIBRARY_FILE);
-    std::fs::write(&library_path, task_crate::lib(name)).map_err(|error| {
+    std::fs::write(&library_path, task_crate::lib(name, header)).map_err(|error| {
         Failure::new(format!("writing {} failed", library_path.display())).caused_by(error)
     })?;
 
@@ -69,6 +71,7 @@ pub(crate) fn write(
 #[cfg(test)]
 mod tests {
     use rituals::Name;
+    use rituals_compose::header::Header;
     use rituals_compose::source::Source;
     use rituals_compose::task_crate::Audience;
 
@@ -91,6 +94,7 @@ mod tests {
             &demo_name(),
             &Source::Inherited,
             Audience::Private,
+            &Header::none(),
         )?;
 
         assert_eq!(written, ["Cargo.toml", "src/lib.rs"]);
@@ -99,6 +103,31 @@ mod tests {
         }
         let manifest = std::fs::read_to_string(directory.join("Cargo.toml"))?;
         assert!(manifest.contains("name = \"demo\""), "{manifest}");
+        Ok(())
+    }
+
+    /// The header the project names opens `src/lib.rs` as Rust comments, then
+    /// a blank line, before the scaffold's own first line.
+    #[test]
+    fn the_header_opens_the_library() -> TestOutcome {
+        let scratch = ScratchDir::new("crate-files-header")?;
+        let directory = scratch.path().join("demo");
+        let manifest = std::path::Path::new("/workspace/Cargo.toml");
+        let header = Header::new("License.\n\nCopyright.\n", manifest)?;
+
+        write(
+            &directory,
+            &demo_name(),
+            &Source::Inherited,
+            Audience::Private,
+            &header,
+        )?;
+
+        let library = std::fs::read_to_string(directory.join("src/lib.rs"))?;
+        assert!(
+            library.starts_with("// License.\n//\n// Copyright.\n\n//! The `demo` task.\n"),
+            "{library}"
+        );
         Ok(())
     }
 
@@ -119,7 +148,7 @@ mod tests {
             let scratch = ScratchDir::new("crate-files-audience")?;
             let directory = scratch.path().join("demo");
 
-            write(&directory, &demo_name(), &source, audience)?;
+            write(&directory, &demo_name(), &source, audience, &Header::none())?;
 
             let manifest = std::fs::read_to_string(directory.join("Cargo.toml"))?;
             assert_eq!(
@@ -146,6 +175,7 @@ mod tests {
             &demo_name(),
             &Source::Inherited,
             Audience::Private,
+            &Header::none(),
         )
         .err()
         .ok_or("expected the poisoned manifest path to fail the write")?;

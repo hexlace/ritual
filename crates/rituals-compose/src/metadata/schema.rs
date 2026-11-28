@@ -27,9 +27,9 @@ use serde::Deserialize;
 /// through its methods — [`Metadata::locate_project`],
 /// [`Metadata::resolve_task_list`], [`Metadata::task_imports`],
 /// [`Metadata::dependents_outside_the_graph`],
-/// [`Metadata::has_workspace_member`], [`Metadata::workspace_members`] and
-/// [`Metadata::manifests_cargo_reads`] — so the subset of Cargo's schema it
-/// reads can change without breaking anyone.
+/// [`Metadata::has_workspace_member`], [`Metadata::workspace_members`],
+/// [`Metadata::manifests_cargo_reads`] and [`Metadata::header`] — so the
+/// subset of Cargo's schema it reads can change without breaking anyone.
 ///
 /// # Examples
 ///
@@ -59,6 +59,12 @@ pub struct Metadata {
     pub(crate) workspace_members: Vec<String>,
     pub(crate) packages: Vec<Package>,
     pub(crate) resolve: Resolve,
+    /// `[workspace.metadata]`, the workspace manifest's table for tools, as a
+    /// raw JSON value: ritual reads only its own `ritual.header` from it, and
+    /// another tool's table there is that tool's. `null` when the workspace
+    /// declares no `[workspace.metadata]` table at all.
+    #[serde(default, rename = "metadata")]
+    pub(crate) tools: serde_json::Value,
 }
 
 /// One package in the resolved graph — a workspace member or a dependency,

@@ -6,6 +6,7 @@ use std::path::Path;
 
 use rituals::{Failure, Name, Outcome, Task, clap, report};
 use rituals_compose::generated_file;
+use rituals_compose::header::Header;
 use rituals_compose::rollback::{self, Wording};
 use rituals_compose::source::{Source, SourceArguments, ensure_a_ritual_checkout};
 use rituals_compose::workspace;
@@ -153,9 +154,12 @@ fn write_project(project_dir: &Path, name: &Name, cli: &Name, source: &Source) -
         render::MANAGEMENT_BUNDLE.key,
         render::MANAGEMENT_BUNDLE.key,
     )];
+    // The workspace manifest written above names no header, so the file
+    // opens with none; a header added to it later reaches the file on the
+    // next command that writes it.
     write_file(
         &cli_source_directory.join("main.rs"),
-        &generated_file::render(&cli_package, &entries),
+        &generated_file::render(&cli_package, &Header::none(), &entries),
         &format!("{name}/ritual/src/main.rs"),
     )?;
 

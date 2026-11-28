@@ -79,7 +79,9 @@ fn run(command_line: &CommandLine, arguments: &RemoveArguments) -> Outcome {
 ///
 /// The order is from the cheapest and most specific question to the widest:
 /// which task the argument names, whether it is the one task that cannot be
-/// removed, whether the rest of the list still resolves without it, and,
+/// removed, whether the rest of the list still resolves without it, whether
+/// the header the workspace manifest names is one the regenerated file can
+/// open with, and,
 /// only for a task whose directory would be deleted, whether anything would
 /// still read that directory once it is gone and whether git can give its
 /// files back. `current_dir` is where the person ran `remove`, one of the
@@ -109,6 +111,9 @@ fn prepare(
     // the metadata already fetched. Its refusal is returned as-is: it says
     // what is wrong and what to do.
     document.resolve_task_list_excluding(package, import.key())?;
+    // The header the regenerate writes, read here with the rest of what
+    // `remove` refuses on, before anything is written.
+    document.header()?;
 
     let project = document.locate_project(package)?;
     let workspace_root = project.workspace_root().to_path_buf();
