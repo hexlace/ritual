@@ -19,6 +19,7 @@ use rituals_compose::manifest::Manifest;
 use rituals_compose::rollback::Changes;
 use rituals_compose::{generated_file, metadata, top_level};
 
+use crate::arguments::DependencyPath;
 use crate::cargo_add;
 
 /// Everything `import` is about to do, captured before the first write.
@@ -35,13 +36,16 @@ pub(crate) struct Import {
     pub(crate) cli_manifest_path: PathBuf,
     pub(crate) lockfile_path: PathBuf,
     pub(crate) cargo_add_arguments: Vec<String>,
+    /// Whether the dependency `cargo add` writes carries a `path`, taken
+    /// from the same source as [`Import::cargo_add_arguments`].
+    pub(crate) dependency_path: DependencyPath,
 }
 
 impl Import {
     /// The steps, in order: `cargo add`, whether what it added is a task, and
-    /// the key joining the task list, with a dependency path that climbs to
-    /// the filesystem root written absolute in the same edit. Stops at the
-    /// first failure.
+    /// the key joining the task list, with the path of a crate from a
+    /// directory written absolute in the same edit when it climbs to the
+    /// filesystem root. Stops at the first failure.
     ///
     /// Both files `cargo add` can change are recorded before it runs, and
     /// the task check and the append come after it, so a refusal at either
@@ -67,13 +71,10 @@ impl Import {
         metadata::fetch_recording(changes, &self.current_dir)?
             .ensure_dependency_is_a_task(&self.package, self.key.as_name())?;
 
-        // `cargo add --path` spells the shortest relative path from the CLI
-        // crate to the dependency, which climbs all the way to `/` when the
-        // two share nothing below it; that one is written absolute instead,
-        // in the same write as the task list, which this run's rollback
-        // already covers.
+        // Written in the same write as the task list, which this run's
+        // rollback already covers.
         let mut cli_manifest = Manifest::read(&self.cli_manifest_path)?;
-        cli_manifest.write_a_path_that_climbs_to_the_root_absolute(&self.key)?;
+        self.write_a_climb_to_the_root_absolute(&mut cli_manifest)?;
         cli_manifest.append_task(&self.key)?;
         cli_manifest.write(changes)?;
 
@@ -89,6 +90,28 @@ impl Import {
             report(line);
         }
         Ok(())
+    }
+
+    /// Writes the dependency's `path` in `cli_manifest` absolute when it
+    /// climbs all the way to the filesystem root, for a crate from a
+    /// directory, and leaves a registry's or git's dependency alone.
+    ///
+    /// `cargo add --path` spells the shortest relative path from the CLI
+    /// crate to the dependency, which climbs to `/` when the two share
+    /// nothing below it. It writes the dependency under the key exactly as
+    /// given, as `--rename` or as the crate's own name, which it finds at
+    /// the path by that exact name or refuses, so the entry the rewrite
+    /// looks up by the key's text is there. A dependency from a registry
+    /// has no path, and Cargo can write it under another spelling of the
+    /// key, `hail_lint` for `hail-lint`, which the rewrite would refuse as
+    /// missing, so it is never asked.
+    fn write_a_climb_to_the_root_absolute(&self, cli_manifest: &mut Manifest) -> Outcome {
+        match self.dependency_path {
+            DependencyPath::Written => {
+                cli_manifest.write_a_path_that_climbs_to_the_root_absolute(&self.key)
+            }
+            DependencyPath::Absent => Ok(()),
+        }
     }
 }
 
@@ -172,6 +195,7 @@ mod tests {
 
     use rituals::{CommandLine, Failure, Identity, Name, RefusalStatus};
     use rituals_compose::generated_file::TaskKey;
+    use rituals_compose::manifest::Manifest;
     use rituals_compose::rollback::{self, Wording};
 
     use super::{
@@ -259,17 +283,15 @@ mod tests {
         words: &[&str],
     ) -> Result<Import, Box<dyn std::error::Error>> {
         let key = TaskKey::new(Name::new(key)?)?;
+        let arguments = typed_arguments(words);
         Ok(Import {
             package: "demo-ritual".to_string(),
             current_dir: project.cli_dir(),
             workspace_root: project.root().to_path_buf(),
             cli_manifest_path: project.cli_manifest_path(),
             lockfile_path: project.lockfile_path(),
-            cargo_add_arguments: cargo_add::arguments(
-                "demo-ritual",
-                key.as_name(),
-                &typed_arguments(words),
-            ),
+            cargo_add_arguments: cargo_add::arguments("demo-ritual", key.as_name(), &arguments),
+            dependency_path: arguments.source().dependency_path(),
             key,
         })
     }
@@ -348,6 +370,90 @@ mod tests {
             "expected the key in the task list; manifest was:\n{manifest}"
         );
         assert!(project.lockfile_path().exists(), "cargo wrote a lockfile");
+        Ok(())
+    }
+
+    /// The CLI manifest of `project`, holding `dependency` under
+    /// `[dependencies]` as `cargo add` writes it, once the import's step for
+    /// a climb to the root has been asked about it, rendered; `<climb>` in
+    /// `dependency` stands for the `../` that climb from the CLI crate's
+    /// directory to the root.
+    fn rendered_after_the_climb_step(
+        project: &ScratchProject,
+        import: &Import,
+        dependency: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let climb: String = project
+            .cli_dir()
+            .components()
+            .skip(1)
+            .map(|_| "../")
+            .collect();
+        std::fs::write(
+            project.cli_manifest_path(),
+            format!(
+                "[package]\nname = \"demo-ritual\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+                 [dependencies]\n{RITUALS_DEPENDENCY}\n{}\n",
+                dependency.replace("<climb>", &climb)
+            ),
+        )?;
+        let mut cli_manifest = Manifest::read(&project.cli_manifest_path())?;
+
+        import.write_a_climb_to_the_root_absolute(&mut cli_manifest)?;
+
+        rollback::attempt(
+            Wording::project(project.root(), "running the climb step again"),
+            |changes| cli_manifest.write(changes),
+        )?;
+        Ok(std::fs::read_to_string(project.cli_manifest_path())?)
+    }
+
+    /// A key can't hold `_`, so a registry crate whose name does is imported
+    /// under its name with `-`, and Cargo writes the dependency under the
+    /// crate's own spelling, as `cargo add serde-json` writes `serde_json`. The
+    /// rewrite looks the key up by its text and refuses one it can't find,
+    /// so a step that asked it about this manifest would fail: the step
+    /// leaving it as it was shows the rewrite was never reached, for a crate
+    /// from a registry and for one from git, which has no path either.
+    #[test]
+    fn a_crate_from_a_registry_or_git_never_reaches_the_rewrite() -> TestOutcome {
+        let project = ScratchProject::new("climb-step-registry-or-git")?;
+        for words in [
+            &["hail-lint"][..],
+            &["hail-lint", "--git", "https://example.invalid/hail.git"][..],
+        ] {
+            let import = import_in(&project, "hail-lint", words)?;
+
+            let rendered =
+                rendered_after_the_climb_step(&project, &import, "hail_lint = \"0.1.0\"")?;
+
+            assert!(
+                rendered.ends_with("\nhail_lint = \"0.1.0\"\n"),
+                "expected the dependency as Cargo wrote it, for {words:?}; manifest \
+                 was:\n{rendered}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The dependency `cargo add --path` writes for a crate that shares
+    /// nothing with the project below the root: the step writes its path
+    /// absolute, and leaves the rest of the entry as Cargo wrote it.
+    #[test]
+    fn a_crate_from_a_directory_that_climbs_to_the_root_is_written_absolute() -> TestOutcome {
+        let project = ScratchProject::new("climb-step-path")?;
+        let import = import_in(&project, "greeter", &["greeter", "--path", "/opt/greeter"])?;
+
+        let rendered = rendered_after_the_climb_step(
+            &project,
+            &import,
+            "greeter = { version = \"0.1.0\", path = \"<climb>opt/greeter\" }",
+        )?;
+
+        assert!(
+            rendered.ends_with("\ngreeter = { version = \"0.1.0\", path = \"/opt/greeter\" }\n"),
+            "expected the absolute path in place of the climb; manifest was:\n{rendered}"
+        );
         Ok(())
     }
 

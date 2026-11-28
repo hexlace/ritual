@@ -79,6 +79,16 @@ pub(crate) enum CrateSource<'a> {
     Path(&'a Path),
 }
 
+/// Whether the dependency `cargo add` writes for a source carries a `path`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DependencyPath {
+    /// A crate from a directory, written with the `path` Cargo resolved.
+    Written,
+    /// A crate from a registry or git, written with a version or a `git`
+    /// URL and no `path`.
+    Absent,
+}
+
 /// The one reference of a git repository `--git` was given with.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum GitReference<'a> {
@@ -196,6 +206,15 @@ impl ImportArguments {
 }
 
 impl CrateSource<'_> {
+    /// Whether the dependency `cargo add` writes for this source carries a
+    /// `path`, which only a directory's does.
+    pub(crate) const fn dependency_path(&self) -> DependencyPath {
+        match self {
+            CrateSource::Path(_) => DependencyPath::Written,
+            CrateSource::Registry | CrateSource::Git { .. } => DependencyPath::Absent,
+        }
+    }
+
     /// The flags that say where the crate comes from, as words, in the order
     /// the grammar gives them: `--git`, its reference, then `--path`.
     ///
@@ -247,7 +266,7 @@ mod tests {
 
     use rituals::clap::{self, Args};
 
-    use super::{CrateSource, GitReference, ImportArguments, crate_name_of};
+    use super::{CrateSource, DependencyPath, GitReference, ImportArguments, crate_name_of};
     use crate::test_support::{TestOutcome, clap_refuses, import_command, typed_arguments};
 
     fn parsed(words: &[&str]) -> ImportArguments {
@@ -338,6 +357,28 @@ mod tests {
             parsed(&["g", "--path", "../g"]).source(),
             CrateSource::Path(Path::new("../g"))
         );
+    }
+
+    /// Cargo writes a `path` only for a crate from a directory, so only that
+    /// source's dependency has one for `import` to rewrite.
+    #[test]
+    fn only_a_crate_from_a_directory_is_written_with_a_path() {
+        let table = [
+            (&["g"][..], DependencyPath::Absent),
+            (&["g", "--git", "u"][..], DependencyPath::Absent),
+            (
+                &["g", "--git", "u", "--tag", "v1"][..],
+                DependencyPath::Absent,
+            ),
+            (&["g", "--path", "../g"][..], DependencyPath::Written),
+        ];
+        for (words, written) in table {
+            assert_eq!(
+                parsed(words).source().dependency_path(),
+                written,
+                "for {words:?}"
+            );
+        }
     }
 
     #[test]
