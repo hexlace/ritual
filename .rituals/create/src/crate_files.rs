@@ -61,7 +61,7 @@ pub(crate) fn write(
     )?;
 
     let library_path = directory.join(LIBRARY_FILE);
-    std::fs::write(&library_path, task_crate::lib(name, header)).map_err(|error| {
+    std::fs::write(&library_path, task_crate::lib_with_header(name, header)).map_err(|error| {
         Failure::new(format!("writing {} failed", library_path.display())).caused_by(error)
     })?;
 

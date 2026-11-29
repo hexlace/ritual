@@ -46,14 +46,13 @@
 //!
 //! ```
 //! use rituals::Name;
-//! use rituals_compose::header::Header;
 //! use rituals_compose::source::Source;
 //! use rituals_compose::task_crate::{self, Audience};
 //!
 //! let name = Name::new("lint")?;
 //! let source = Source::Git("https://example.com/ritual".to_string());
 //! let manifest = task_crate::manifest(&name, &source, Audience::Public);
-//! let lib = task_crate::lib(&name, &Header::none());
+//! let lib = task_crate::lib(&name);
 //!
 //! assert!(manifest.contains("name = \"lint\""));
 //! assert!(manifest.contains("rituals = { git = \"https://example.com/ritual\" }"));
