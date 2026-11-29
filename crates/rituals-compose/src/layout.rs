@@ -1,8 +1,9 @@
 //! Where a scaffolder puts a ritual.
 //!
-//! Every ritual lives in `.rituals/`, whoever it is for. This module is the
-//! one place that names that directory: a task that scaffolds a task crate
-//! asks where it goes and writes nothing under a directory name of its own.
+//! Every ritual `create` scaffolds lives in `.rituals/`, whoever it is for.
+//! This module is the one place that names that directory: a task that
+//! scaffolds a task crate asks where it goes and writes nothing under a
+//! directory name of its own.
 //! There are two ways to ask. [`place_for`] takes a name and places the
 //! ritual directly in `.rituals/`. [`place_at`] takes a path a person typed
 //! and places the ritual wherever below `.rituals/` it leads; nothing here

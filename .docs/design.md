@@ -558,13 +558,20 @@ members group freely.
 `[package]` unless given `--public`, inside a project and outside one. See
 *Audience is `publish`, not a folder* below for why that is the key.
 
-**Why `.rituals/`.** Every ritual lives in `.rituals/`, whoever it is for,
-with no exception: not a project's private ones only, and not ritual's own
-repository, where the published `rituals-core-*` crates sit beside any private
-ones. A rule with an exception has to be asked of every ritual, and a
-repository whose product is rituals would have to answer it for each one. With
-none, a person, a tool or a script finds every ritual of every project in the
-same place, and a ritual that changes who it is for does not move.
+**Why `.rituals/`.** A project's own rituals live in `.rituals/`, so a person,
+a tool or a script finds them in the same place in every project. `create`
+puts every ritual there, private or `--public`, so ritual's own repository
+keeps its published `rituals-core-*` crates there beside any private ones.
+
+A shared ritual may live elsewhere, where its product keeps it (#52). 0.2
+first said "no exception", so that a repository whose product is rituals
+wouldn't have to answer where each one goes. But that repository already
+answers it: its layout is its product's, and it runs those crates on itself
+by `import --path`, as any other project does. What makes such a crate
+something other than one of the project's rituals is a fact Cargo already
+records, its `publish` key, so the exception asks nothing new of anyone. A
+private ritual still belongs in `.rituals/`. 0.2 doesn't check it, and 0.3 will
+(#61), along with a `.rituals/` anywhere in a project, for monorepos.
 
 *Audience is `publish`, not a folder.* Whether a ritual is private to its
 project or shared with others is already a fact about a crate, and Cargo

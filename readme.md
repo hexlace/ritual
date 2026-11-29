@@ -263,15 +263,24 @@ below `.rituals/` is refused, and so is one that leads into a ritual already
 there, such as `.rituals/lint/inner`: a ritual's directory is its crate, not a
 subdirectory to arrange.
 
-**Where rituals live.** Every ritual lives in `.rituals/`, whoever it is for:
-one directory, in every project, with no exceptions. Subdirectories of
-`.rituals/`, at any depth, are yours to arrange (`.rituals/private/lint`), and
-ritual reads no meaning into their names. Who a ritual is for is Cargo's own
-`publish` key in its manifest, the key Cargo already uses to say whether a
-crate ships: `publish = false` keeps it private to the project, and leaving it
-out shares it. `create` writes `publish = false` unless you give `--public`, so
-a ritual is never published by accident; remove the key when you want to share
-one.
+**Where rituals live.** A project's own rituals live in `.rituals/`: one
+directory, in every project. Subdirectories of `.rituals/`, at any depth, are
+yours to arrange (`.rituals/private/lint`), and ritual reads no meaning into
+their names. Who a ritual is for is Cargo's own `publish` key in its manifest,
+the key Cargo already uses to say whether a crate ships: `publish = false`
+keeps it private to the project, and leaving it out shares it. `create` writes
+`publish = false` unless you give `--public`, so a ritual is never published by
+accident; remove the key when you want to share one.
+
+A shared ritual may live anywhere. A repository whose product is task crates
+keeps each where its own layout puts it, `lints/greet` say, and runs it on
+itself the way any other project would: `cargo ritual import greet --path
+lints/greet`, and `regenerate` reads it there. In 0.2, `remove` deletes the
+crate's directory along with the import, as it does any ritual's, so in a
+repository like that, take the import out by hand, or let git give the
+directory back. From 0.3, `remove` leaves a shared ritual's directory where it
+is. A private ritual belongs in `.rituals/`: 0.2 doesn't check that, and 0.3
+will ([#61](https://github.com/hexlace/ritual/issues/61)).
 
 One Cargo rule to know when you group rituals. A `.rituals/*` glob in
 `[workspace] members` also matches a grouping directory that has no manifest
