@@ -37,8 +37,10 @@ remove = { package = "rituals-core-remove", path = ".rituals/remove", version = 
 # One declaration rather than one per crate that needs it: Cargo unifies
 # features across the build regardless, so a narrower per-crate declaration
 # would claim a smaller surface while compiling the same code, and this is
-# what stops two declarations drifting on a version bump.
-toml_edit = { version = "0.22", default-features = false, features = [
+# what stops two declarations drifting on a version bump. It stays on the line
+# current `toml` shares `toml_datetime` and `winnow` with, so a project that
+# depends on a ritual crate and on `toml` builds one copy of each rather than two.
+toml_edit = { version = "0.25.21", default-features = false, features = [
     "parse",
     "display",
 ] }
