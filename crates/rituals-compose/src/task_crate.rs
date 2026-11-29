@@ -99,6 +99,25 @@ fn render_rituals_dependency(source: &Source) -> String {
     }
 }
 
+/// Renders a task crate's `src/lib.rs` with no header: [`lib_with_header`]
+/// with [`Header::none`]. It's 0.2.0's signature, kept so a caller built on
+/// 0.2.0 still compiles.
+///
+/// # Examples
+///
+/// ```
+/// use rituals::Name;
+/// use rituals_compose::task_crate;
+///
+/// let name = Name::new("greet")?;
+/// assert!(task_crate::lib(&name).contains("pub fn task() -> Task"));
+/// # Ok::<(), rituals::InvalidName>(())
+/// ```
+#[must_use]
+pub fn lib(name: &Name) -> String {
+    lib_with_header(name, &Header::none())
+}
+
 /// Renders a task crate's `src/lib.rs` — the whole of a freshly scaffolded
 /// task, before its author adds a first argument or a real body.
 ///
@@ -116,12 +135,12 @@ fn render_rituals_dependency(source: &Source) -> String {
 /// use rituals_compose::task_crate;
 ///
 /// let name = Name::new("greet")?;
-/// let lib = task_crate::lib(&name, &Header::none());
+/// let lib = task_crate::lib_with_header(&name, &Header::none());
 /// assert!(lib.contains("pub fn task() -> Task"));
 /// # Ok::<(), rituals::InvalidName>(())
 /// ```
 #[must_use]
-pub fn lib(name: &Name, header: &Header) -> String {
+pub fn lib_with_header(name: &Name, header: &Header) -> String {
     let mut output = String::new();
 
     header.push_rust_comments_onto(&mut output);
@@ -160,7 +179,6 @@ mod tests {
     use rituals::Name;
 
     use super::{Audience, lib, manifest, render_rituals_dependency};
-    use crate::header::Header;
     use crate::source::Source;
 
     #[test]
@@ -169,7 +187,7 @@ mod tests {
         let manifest = manifest(&name, &Source::Inherited, Audience::Private);
         assert!(!manifest.contains('*'));
 
-        let lib = lib(&name, &Header::none());
+        let lib = lib(&name);
         assert!(!lib.contains('*'));
     }
 
@@ -284,7 +302,7 @@ mod tests {
     #[test]
     fn lib_reports_the_task_name_in_three_places() {
         let name = Name::new("greet").expect("greet is a valid name");
-        let rendered = lib(&name, &Header::none());
+        let rendered = lib(&name);
         assert_eq!(
             rendered,
             "//! The `greet` task.\n\
