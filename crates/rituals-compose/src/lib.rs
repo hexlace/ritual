@@ -46,7 +46,6 @@
 //!
 //! ```
 //! use rituals::Name;
-//! use rituals_compose::header::Header;
 //! use rituals_compose::source::Source;
 //! use rituals_compose::task_crate::{self, Audience};
 //!
