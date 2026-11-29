@@ -70,7 +70,11 @@ task's name, the last component, so a caller never re-reads it from the path.
 directory is in: `TheCommandLine` asking, `AnotherCommandLine` (a declared
 workspace with a member that declares a `tasks` list), or `NoCommandLine`. It
 asks with `cargo locate-project` and `cargo metadata --no-deps`, which resolve
-nothing and write nothing, so a task asks it before its run begins. Its own
+nothing and write nothing, so a task asks it before its run begins.
+`cargo locate-project` is asked through `workspace::locate`, which every
+caller shares: its answer is a root, no manifest, or a manifest Cargo cannot
+place, and a `cargo` that cannot run is a failure in its own words, never
+taken for no manifest. Its own
 project is the same test `fetch_in_its_own_project` makes. `create` asks it,
 and where no command line owns the workspace, asks
 `workspace::ensure_the_directory_stands_alone`, as `new` does, whether a crate
@@ -113,7 +117,19 @@ one for a run that changes a project that was already there ("ritual put the
 project back as it found it"), one for a run that makes a directory from
 nothing and removes it on failure ("ritual removed `lint` so a retry starts
 clean"). Each names a path the way the rest of its run does: from the
-project root, or as typed, never absolutely. When the undo put nothing back,
+project root, or as typed, never absolutely. To spell it so, the directory a
+`Wording` spells from is absolute, and every path a run records is absolute
+and spelled the way that directory is, since a report is spelled from it
+component by component, with no `..` or link resolved: from `/work/demo`, a
+run records `/work/demo/ritual/Cargo.toml`, not
+`/work/old/../demo/ritual/Cargo.toml` or the same file reached through a link.
+`Wording::project`, `Wording::fresh_directory` and `Changes::rename` assert
+that their paths are absolute. A path recorded any other way is undone against
+whatever the current directory is then, and a report that names it panics or
+names the wrong place.
+A run worded as making a directory records `current_dir.join(directory)`
+before anything but its parents, as its undo asserts. When the undo put
+nothing back,
 because nothing had been recorded or every change was already as found, the
 failure is returned exactly as the run raised it, so a refusal that came
 before anything changed never claims a recovery; when it put nothing back and

@@ -127,6 +127,7 @@ fn prepare(
     Ok(Import {
         package: package.to_string(),
         cargo_add_arguments: cargo_add::arguments(package, key.as_name(), arguments),
+        dependency_path: arguments.source().dependency_path(),
         key,
         current_dir: current_dir.to_path_buf(),
         workspace_root: project.workspace_root().to_path_buf(),

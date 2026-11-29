@@ -318,6 +318,11 @@ A crate in a directory takes `--path`:
 cargo ritual import lint --path ../lint
 ```
 
+The dependency's path is Cargo's: the shortest relative path from the CLI
+crate to the task, whether you typed it relative or absolute. When the two
+share nothing below the filesystem root, that path would climb all the way to
+`/` and back down, so ritual writes the task's absolute path instead.
+
 `import` adds the dependency to the CLI crate, lists its key in `tasks`, and
 regenerates, so the task runs as soon as it finishes. It refuses a crate that
 is not a task, or a task built on another `rituals` than the project uses,
@@ -525,6 +530,27 @@ has already moved and Cargo reads the project as it should.
 `add` too, but they refuse in your project: use `cargo ritual create`.
 `add` is `create`'s old name: it still works in 0.2.0, says on standard
 error that it is deprecated, and goes in 0.3.0.
+
+### When Cargo cannot run
+
+Every command but `regenerate` first asks Cargo where it is, with
+`cargo locate-project`, using the `cargo` that started it under
+`cargo ritual`, and otherwise the first `cargo` on `PATH`. When that `cargo`
+cannot answer, such as a toolchain manager's shim with no toolchain set for
+the directory, the command stops before it writes anything and prints what
+the `cargo` said:
+
+```text
+ritual: cargo locate-project failed: <what that cargo printed>
+```
+
+`regenerate` reads the project with `cargo metadata` instead, and stops the
+same way, with `cargo metadata failed:` and that `cargo`'s words.
+
+Only Cargo saying it found no `Cargo.toml` at or above the directory counts
+as being outside any project, so a `cargo` that cannot run never leads
+`new` or `create` to scaffold, or another command to say the project is not
+its own.
 
 ## Where next
 

@@ -768,3 +768,36 @@ fn the_unsettled_lockfile_helpers_leave_what_they_claim() -> TestOutcome {
         Ok(())
     })
 }
+
+/// The stub is the `cargo` a binary run through it finds, and that binary
+/// has no `CARGO` to find another by: a shell run that way runs `cargo` and
+/// prints what it saw, the stub's one line on stderr and its exit status 1,
+/// and `CARGO` unset.
+#[test]
+fn a_binary_run_with_the_stub_cargo_finds_it_and_no_other() -> TestOutcome {
+    let stub = support::CargoThatCannotRun::new("stub-is-the-cargo-found")?;
+    let empty = TempDir::new("stub-is-the-cargo-found")?;
+
+    let result = stub.run(
+        Path::new("/bin/sh"),
+        empty.path(),
+        &[
+            "-c",
+            "command -v cargo; cargo locate-project; echo \"status $?\"; echo \"${CARGO-unset}\"",
+        ],
+    )?;
+
+    result.expect_success("the shell that runs the stub");
+    assert_eq!(
+        result.stdout,
+        format!(
+            "{}\nstatus 1\nunset\n",
+            stub.directory().join("cargo").display()
+        )
+    );
+    assert_eq!(
+        result.stderr,
+        format!("error: {}\n", support::CargoThatCannotRun::SAYS)
+    );
+    Ok(())
+}

@@ -19,6 +19,7 @@ mod path_change;
 mod path_dependencies;
 mod removal;
 mod repointing;
+mod root_climb;
 
 pub(crate) use dependency_places::ManifestRole;
 pub use manifests::{ManifestPaths, Manifests};
@@ -518,7 +519,7 @@ fn raw_text(raw: Option<&RawString>) -> String {
 /// Used to tell a leftover task crate `create` can finish importing from an
 /// unrelated collision. Any failure to read or parse answers `false`: an
 /// unreadable directory is exactly the unrelated-collision case. The
-/// manifest is parsed read-only with [`toml_edit::ImDocument::parse`].
+/// manifest is parsed read-only with [`toml_edit::Document::parse`].
 ///
 /// # Examples
 ///
@@ -545,7 +546,7 @@ pub fn declares_a_task_crate(path: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(path) else {
         return false;
     };
-    let Ok(document) = toml_edit::ImDocument::parse(text) else {
+    let Ok(document) = toml_edit::Document::parse(text) else {
         return false;
     };
     document
@@ -561,24 +562,29 @@ pub fn declares_a_task_crate(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Reports whether the manifest at `path` parses and declares a top-level
-/// `workspace` key.
+/// Reports whether the manifest at `path` declares a top-level `workspace`
+/// key.
 ///
 /// That is a real, declared workspace root, as opposed to an ordinary
-/// package that Cargo treats as its own implicit one-package workspace. Any
-/// failure to read or parse answers `false`. Twin of
-/// [`declares_a_task_crate`], which shares this contract: both parse
-/// read-only with [`toml_edit::ImDocument::parse`] and answer one
-/// structural question.
-#[must_use]
-pub(crate) fn declares_a_workspace(path: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(document) = toml_edit::ImDocument::parse(text) else {
-        return false;
-    };
-    document.get("workspace").is_some()
+/// package that Cargo treats as its own implicit one-package workspace. It
+/// parses read-only with [`toml_edit::Document::parse`], as
+/// [`declares_a_task_crate`] does.
+///
+/// # Errors
+///
+/// Returns a [`Failure`] naming the manifest when it cannot be read or does
+/// not parse. Its callers ask about a root manifest Cargo has just found, so
+/// a manifest that can't be read has not said it declares no workspace, and
+/// is never taken for one that doesn't: that would let `create` scaffold
+/// inside a workspace it never checked.
+pub(crate) fn declares_a_workspace(path: &Path) -> Result<bool, Failure> {
+    let text = std::fs::read_to_string(path).map_err(|error| {
+        Failure::new(format!("reading {} failed", path.display())).caused_by(error)
+    })?;
+    let document = toml_edit::Document::parse(text).map_err(|error| {
+        Failure::new(format!("parsing {} failed", path.display())).caused_by(error)
+    })?;
+    Ok(document.get("workspace").is_some())
 }
 
 /// Computes the forward-slash `path = "…"` value a dependency at
@@ -1018,6 +1024,30 @@ mod tests {
         Ok(())
     }
 
+    /// A workspace manifest that uses what TOML 1.1 added and TOML 1.0 refuses:
+    /// an inline table over several lines, a trailing comma inside it, and
+    /// the `\e` escape. Cargo reads all three on the pinned toolchain.
+    const TOML_1_1_MANIFEST: &str = "[workspace]\nmembers = [\n    \"ritual\",\n]\n\
+        resolver = \"3\"\n\n[workspace.metadata.layout]\n\
+        probe = {\n    a = 1,\n    b = \"\\e\",\n}\n";
+
+    // Reads a manifest written in TOML 1.1 through `Manifest::read`, appends a
+    // member, and checks the rendered text is the one added line, with the
+    // 1.1 syntax written back exactly as it was. A `toml_edit` that reads only
+    // TOML 1.0 fails this at the read.
+    #[test]
+    fn appending_a_member_to_a_toml_1_1_manifest_keeps_its_syntax() -> TestOutcome {
+        let (_scratch, mut manifest) = manifest("append-toml-1-1", TOML_1_1_MANIFEST)?;
+
+        manifest.append_workspace_member("tasks/lint")?;
+
+        assert_eq!(
+            manifest.document.to_string(),
+            TOML_1_1_MANIFEST.replace("\"ritual\",\n", "\"ritual\",\n    \"tasks/lint\",\n")
+        );
+        Ok(())
+    }
+
     /// A manifest whose tasks list a person laid out and commented, to see
     /// that appending to it is the one added line and nothing else moves.
     const COMMENTED_MANIFEST: &str = "[package]\nname = \"demo-ritual\"\n\n\
@@ -1202,7 +1232,20 @@ mod tests {
         let path = scratch.path().join("Cargo.toml");
         std::fs::write(&path, "[workspace]\nmembers = []\nresolver = \"3\"\n")?;
 
-        assert!(declares_a_workspace(&path));
+        assert!(declares_a_workspace(&path)?);
+        Ok(())
+    }
+
+    // Writes the TOML 1.1 workspace manifest to disk and asks the read-only
+    // parse whether it declares a workspace. A `toml_edit` that reads only
+    // TOML 1.0 fails to parse it.
+    #[test]
+    fn declares_a_workspace_is_true_for_a_toml_1_1_manifest() -> TestOutcome {
+        let scratch = ScratchDir::new("declares-a-workspace-toml-1-1")?;
+        let path = scratch.path().join("Cargo.toml");
+        std::fs::write(&path, TOML_1_1_MANIFEST)?;
+
+        assert!(declares_a_workspace(&path)?);
         Ok(())
     }
 
@@ -1215,23 +1258,34 @@ mod tests {
             "[package]\nname = \"pkg\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
         )?;
 
-        assert!(!declares_a_workspace(&path));
+        assert!(!declares_a_workspace(&path)?);
         Ok(())
     }
 
     #[test]
-    fn declares_a_workspace_is_false_for_a_missing_manifest() {
+    fn a_missing_manifest_is_a_failure_naming_it_not_an_answer() {
         let path = Path::new("/does/not/exist/Cargo.toml");
-        assert!(!declares_a_workspace(path));
+        let failure = declares_a_workspace(path)
+            .map(|_| ())
+            .err()
+            .map(|failure| failure.to_string());
+        assert_eq!(
+            failure.as_deref(),
+            Some("reading /does/not/exist/Cargo.toml failed")
+        );
     }
 
     #[test]
-    fn declares_a_workspace_is_false_for_a_manifest_that_does_not_parse() -> TestOutcome {
+    fn a_manifest_that_does_not_parse_is_a_failure_naming_it_not_an_answer() -> TestOutcome {
         let scratch = ScratchDir::new("declares-a-workspace-unparseable")?;
         let path = scratch.path().join("Cargo.toml");
         std::fs::write(&path, "this is not valid TOML {{{")?;
 
-        assert!(!declares_a_workspace(&path));
+        let failure = declares_a_workspace(&path)
+            .map(|_| ())
+            .err()
+            .map(|failure| failure.to_string());
+        assert_eq!(failure, Some(format!("parsing {} failed", path.display())));
         Ok(())
     }
 }
